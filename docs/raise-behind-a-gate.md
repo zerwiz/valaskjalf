@@ -34,38 +34,59 @@ systemctl --user daemon-reload
 systemctl --user enable --now valaskjalf
 ```
 
-**Proof:** `curl -s 127.0.0.1:8491/health` prints `ok`, and `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:8491/`
+**Proof:** `curl -s 127.0.0.1:8495/health` prints `ok`, and `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:8495/`
 prints `403` (no identity, no entry).
 
 ## 3 · Route it through the gate
 
-Add one site block to the proxy, with the same `forward_auth` the desk uses, so the gate establishes the identity
-and passes it as `Remote-User`:
+The hall is a **path on the suite's portal**, behind the same sign-in as the desk: the portal asks the sign-in
+door (`/api/authz`, the session Dex issued) before every request, and passes the person it found as `Remote-User`.
+Add this block to the portal's Caddyfile **above** the final catch-all `handle`, next to `handle /desk*`:
 
 ```
-hall.example.org {
-    forward_auth <the gate's address> {
-        uri /api/authz/forward-auth
+redir /valaskjalf /valaskjalf/ 308
+handle_path /valaskjalf/* {
+    forward_auth <the sign-in door> {
+        uri /api/authz
         copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+        header_up X-Forwarded-Method {method}
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {host}
+        header_up X-Forwarded-Uri {http.request.orig_uri}
+        header_up X-Original-URL https://{host}{http.request.orig_uri}
     }
-    reverse_proxy 127.0.0.1:8491
+    reverse_proxy 127.0.0.1:8495
 }
 ```
 
-Then add **one** access rule to the gate, naming him alone, above any broader rule for the suite:
+`handle_path` strips `/valaskjalf` before the hall sees the request, and the page asks for its files and doors by
+relative address, so the same page works at `/` on loopback and at `/valaskjalf/` behind the portal. The sign-in
+door decides who is signed in; the hall decides who may enter, and it lets in one identity
+(`VALASKJALF_OPERATOR`). Anyone else the suite invites gets `this hall is not yours to enter`.
 
-```
-- domain: hall.example.org
-  policy: two_factor
-  subject: ['user:<the operator's identity>']
-- domain: hall.example.org
-  policy: deny
-```
+Back up the Caddyfile first (`cp Caddyfile.portal Caddyfile.portal.bak-valaskjalf-<date>`), then restart the
+portal so it reads the file (`docker restart <the portal container>`; its admin endpoint is off, so a reload is a
+restart).
 
-Reloading the proxy and the gate on the host needs the operator's own hands (`sudo` is his).
+**Proof, from outside the host:**
 
-**Proof:** signed in as him, the address opens the glance. Signed in as anyone else, the hall answers
-`this hall is not yours to enter`. Signed out, the gate's sign-in page appears.
+- signed out, a browser is sent to the sign-in (`302` to `/oidc/start`), and a script gets `401`;
+- signed in as him, `/valaskjalf/` opens the glance;
+- signed in as anyone else, the hall answers `403 this hall is not yours to enter`.
+
+The layout proof can walk the real gate: put a signed-in session cookie (`gimle_session=<value>`) in a file
+readable only by you, and run `SHOTS_COOKIE_FILE=<that file> node apps/valaskjalf/tests/shots.mjs
+https://<the suite>/valaskjalf <out-dir> <identity>`. Delete the file afterwards.
+
+### 3a · Reading the other seats (the collector)
+
+The fleet and workers panels ask **every seat** with a road in the fleet registry (`hodd/data/fleet.json`:
+`user` and `tailnet`). The seat on which the hall runs is read in-process; every other seat is asked over ssh with
+fixed arguments — `ssh -o BatchMode=yes <user>@<tailnet> python3 -` — and `apps/valaskjalf/seatdoor.py` handed on
+stdin, so a seat needs Python 3 and its own Ymir runtime, and no Gimlé checkout. The door only reads.
+
+**Proof:** `ssh <seat> python3 - < apps/valaskjalf/seatdoor.py` prints one JSON line with `holder`, `errands`
+and `faults`.
 
 ## 4 · Prove the shell
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """server.py — Valaskjálf, the fleet's command hall, behind Gimlé's gate.
 
-    server.py --port 8491 [--bind 127.0.0.1]
+    server.py --port 8495 [--bind 127.0.0.1]
 
 What it is: one small loopback server (Python standard library only) that serves the hall's page and
 four JSON doors. It trusts the identity the gate has already established, passed by the proxy as
@@ -228,7 +228,7 @@ def loopback_ok(bind: str) -> bool:
 def main(argv):
     global HALL
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=int(os.environ.get("VALASKJALF_PORT", "8491")))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("VALASKJALF_PORT", "8495")))
     ap.add_argument("--bind", default=os.environ.get("VALASKJALF_BIND", "127.0.0.1"))
     args = ap.parse_args(argv)
     if not loopback_ok(args.bind) and os.environ.get("VALASKJALF_ALLOW_WIDE_BIND") != "1":
