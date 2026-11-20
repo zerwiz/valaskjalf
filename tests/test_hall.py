@@ -13,6 +13,10 @@
   8 · the morning sentence names a blind panel first and drops zero clauses
   9 · the gate: no operator → nobody; a stranger → 403; the operator → 200; a write needs the page's header
  10 · the hall refuses a non-loopback bind
+ 11 · the five seat states (idle · working · silent · asked-to-stop · asleep), and `unmeasured` never guessed
+ 12 · the seat door reads a fixture seat: tab-seated and meta-seated errands, a stop ask, a closed pane
+ 13 · the collector: a silent seat keeps its last answer and its age; WIP over the limit is bronze
+ 14 · a clock is not an address
 
 Every home, room and door here is a temporary directory with invented names. Nothing touches a real
 home or the network beyond loopback.
@@ -240,6 +244,107 @@ class Gate(Clean):
         self.assertTrue(server.loopback_ok("127.0.0.1"))
         self.assertFalse(server.loopback_ok("0.0.0.0"))
         self.assertEqual(server.main(["--bind", "0.0.0.0", "--port", "0"]), 2)
+
+
+def _w(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+class SeatStates(Clean):
+    def setUp(self):
+        super().setUp()
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("seatdoor_t", doors.SEAT_DOOR)
+        self.sd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.sd)
+
+    def test_five_states(self):
+        c = self.sd.classify
+        self.assertEqual(c({"status": "idle"}, True)[0], "idle")
+        self.assertEqual(c({"status": "done"}, True)[0], "idle")
+        self.assertEqual(c({"status": "working"}, True)[0], "working")
+        st, why = c({"status": "working"}, True, stop_after=1000.0, turn_began=900.0)
+        self.assertEqual(st, "asked-to-stop")
+        self.assertIn("still working", why)
+        self.assertEqual(c({"status": "idle"}, True, stop_after=1000.0)[0], "idle")   # it stopped: not asked-to-stop
+        self.assertEqual(c(None, True)[0], "asleep")                                  # pane closed, errand open
+        self.assertEqual(c(None, True, finished=True)[0], "finished")
+        self.assertEqual(c({"status": "idle"}, True, holder=True, heartbeat_age=900, silent_after=300)[0], "silent")
+        self.assertEqual(c(None, True, holder=True, lease_held=False)[0], "asleep")
+        self.assertEqual(c(None, True, holder=True)[0], "unmeasured")                 # never guessed
+        self.assertEqual(c({"status": "working"}, False)[0], "unmeasured")
+
+    def test_stop_words(self):
+        self.assertTrue(self.sd.is_stop("STOP — stand down, the plan changed"))
+        self.assertTrue(self.sd.is_stop("please stop now"))
+        self.assertFalse(self.sd.is_stop("do not stop until it is green"))
+        self.assertFalse(self.sd.is_stop("the bus stops here is a non-stop phrase"))
+
+    def test_seat_door_on_a_fixture_seat(self):
+        home = tempfile.mkdtemp()
+        state = os.path.join(home, "state")
+        os.makedirs(os.path.join(state, "fleet"))
+        os.makedirs(os.path.join(state, "eindri-reports"))
+        now = int(time.time())
+        _w(os.path.join(state, "alpha.meta"), f"backend=herdr\nwindow=w1:p1\nharness=claude\nmodel=m\nlaunched={now - 600}\n")
+        _w(os.path.join(state, "alpha.status"), "working: seated\n")
+        _w(os.path.join(state, "beta.meta"), f"backend=herdr\nwindow=w9:p9\nlaunched={now - 600}\n")
+        _w(os.path.join(state, "beta.status"), "working: seated\n")
+        _w(os.path.join(state, "gamma.meta"), f"backend=herdr\nwindow=w2:p1\nlaunched={now - 600}\n")
+        _w(os.path.join(state, "gamma.status"), "done: committed on eindri/gamma (not pushed)\n")
+        _w(os.path.join(state, "herdr-seats"), "w3:t1\tdelta\nthe brief…\n")
+        _w(os.path.join(state, "fleet", "messages.jsonl"), 
+            json.dumps({"epoch": now - 60, "to": "w1:p1", "text": "stop now — the Allfather changed the plan"}) + "\n")
+        panes = {"w1:p1": {"status": "working", "agent": "claude", "tab": "w1:t1", "title": ""},
+                 "w3:p1": {"status": "idle", "agent": "pi", "tab": "w3:t1", "title": ""}}
+        os.environ["YMIR_HOME"] = home
+        os.environ["YMIR_RUNTIME_DIR"] = home        # no rodd-arm.sh here: the holder is a named fault
+        self.sd.herdr_panes = lambda faults: panes
+        doc = self.sd.report()
+        by = {e["id"]: e for e in doc["errands"]}
+        self.assertEqual(by["alpha"]["state"], "asked-to-stop")
+        self.assertEqual(by["beta"]["state"], "asleep")
+        self.assertEqual(by["delta"]["state"], "idle")
+        self.assertEqual([f["id"] for f in doc["finished"]], ["gamma"])
+        self.assertIs(doc["finished"][0]["pushed"], False)
+        self.assertIsNone(doc["holder"])
+        self.assertTrue(any("rodd-arm" in f for f in doc["faults"]))
+        os.environ.pop("YMIR_RUNTIME_DIR", None)
+
+    def test_collector_rows_and_wip(self):
+        now = time.time()
+        live = {"machine": "host-a", "answer": "live", "doc": {
+            "measured_epoch": now, "road": "local", "faults": [],
+            "holder": {"seat": "Ada", "state": "working", "why": "the session is in a turn"},
+            "errands": [{"id": f"e{i}", "state": "working", "why": "in a turn", "harness": "claude"} for i in range(4)],
+            "finished": [{"id": "f1", "pushed": False, "status_epoch": now - 60, "line": "done (not pushed)"}]}}
+        gone = {"machine": "host-b", "answer": "silent", "reason": "its road did not open (ssh)",
+                "doc": {"measured_epoch": now - 600, "holder": {"seat": "Bo", "state": "idle", "why": ""},
+                        "errands": [], "finished": []}}
+        doors.COLLECTOR.result, doors.COLLECTOR.at = {"seats": [live, gone], "measured": now}, now
+        f = doors.read_seats_fleet()
+        rows = {r["machine"]: r for r in f["rows"]}
+        self.assertEqual(rows["host-a"]["state"], "working")
+        self.assertEqual(rows["host-b"]["state"], "silent")
+        self.assertIn("10 min ago", rows["host-b"]["meta"])
+        self.assertNotIn("@", rows["host-b"]["meta"])
+        w = doors.read_seats_workers()
+        self.assertEqual(w["rows"][0]["state"], "wip")
+        self.assertEqual(w["rows"][0]["tone"], "bronze")
+        self.assertTrue(any(r["state"] == "finished" for r in w["rows"]))
+        views = {pid: dict(doors.PANELS[pid], id=pid, depth=doors.PANELS[pid]["depth"], state="unconfigured",
+                           rows=[], number=None) for pid in doors.PANELS}
+        views["fleet"] = dict(views["fleet"], state="live", **f)
+        views["workers"] = dict(views["workers"], state="live", **w)
+        text = " ".join(c["text"] for c in doors.morning_sentence(views, "", 9)["clauses"])
+        self.assertIn("over the WIP limit on host-a", text)
+        self.assertIn("1 is silent", text)
+        doors.COLLECTOR.result = None
+
+    def test_clock_is_not_an_address(self):
+        self.assertEqual(doors.redact("done at 13:51 CET"), "done at 13:51 CET")
+        self.assertNotIn("8080", doors.redact("host-a:8080 and 192.0.2.11:22"))
 
 
 if __name__ == "__main__":

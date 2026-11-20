@@ -75,7 +75,7 @@
     store.set("rail", mode);
   }
   function toggleRail() { setRail(shell.getAttribute("data-rail") === "icons" ? "full" : "icons"); }
-  function isPhone() { return window.matchMedia("(max-width:700px)").matches; }
+  function isPhone() { return window.matchMedia("(max-width:767px)").matches; }
   function drawer(open) {
     shell.classList.toggle("drawer-open", open);
     $("scrim").hidden = !open;
@@ -144,8 +144,14 @@
       figure + reason + note + body +
       '<div class="panel-foot">' + more + '<span class="road" title="which road answered">road: ' + road + "</span></div></article>";
   }
+  var STATE_WORDS = { idle: 1, working: 1, silent: 1, "asked-to-stop": 1, asleep: 1, unmeasured: 1, wip: 1, finished: 1 };
+  function badge(st) {
+    if (!STATE_WORDS[st]) return "";
+    var word = st === "wip" ? "over wip" : st === "finished" ? "unpushed" : st;
+    return '<span class="st st-' + esc(st) + '">' + esc(word) + "</span>";
+  }
   function rowHTML(r) {
-    return '<li class="' + esc(r.tone || "") + '"><span class="t" title="' + esc(r.text) + '">' + esc(r.text) +
+    return '<li class="' + esc(r.tone || "") + '"><span class="t" title="' + esc(r.text) + '">' + badge(r.state) + esc(r.text) +
       '</span><span class="m" title="' + esc(r.meta) + '">' + esc(r.meta) + "</span></li>";
   }
   function drawSentence(s) {
@@ -218,9 +224,11 @@
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
   function openPanel(id) {
-    getJSON("/api/panel/" + encodeURIComponent(id)).then(function (p) {
+    getJSON("api/panel/" + encodeURIComponent(id)).then(function (p) {
       var head = '<p class="note">' + esc(p.state) + (p.measured_at ? " · measured " + esc(ago(p.measured_at)) : "") + " · road: " + esc(p.road) + "</p>";
       if (p.note) head += '<p class="note">' + esc(p.note) + "</p>";
+      if (id === "fleet" || id === "workers") head += '<div class="legend">' + ["idle", "working", "silent", "asked-to-stop", "asleep"].map(badge).join("") +
+        '<span>· a seat whose pane cannot be found is ' + badge("unmeasured") + "never guessed</span></div>";
       var body = p.rows && p.rows.length ? '<ul class="rows">' + p.rows.map(rowHTML).join("") + "</ul>"
         : p.state === "live" || p.state === "cached" ? '<p class="quiet">nothing here — a quiet night</p>'
         : '<div class="reason">' + esc(p.reason) + "</div>";
@@ -251,7 +259,7 @@
       '<div class="text">' + textHTML(m.text) + "</div></div></li>";
   }
   function loadRoom() {
-    getJSON("/api/room").then(function (r) { state.room = r; drawRoom(); })
+    getJSON("api/room").then(function (r) { state.room = r; drawRoom(); })
       .catch(function (e) { $("messages").innerHTML = '<li class="reason">' + esc(e.message) + "</li>"; });
   }
   function drawRoom() {
@@ -298,6 +306,13 @@
     html += '<p class="note">line id ' + esc(line.id) + (line.reply_to ? " · replies to " + esc(line.reply_to) : "") + "</p>";
     return html;
   }
+  function seatState(name) {
+    var f = state.glance && state.glance.panels.fleet, hit = "";
+    if (f && f.rows) f.rows.forEach(function (r) {
+      var m = String(r.text).split(" — ")[1]; if (m && m.toLowerCase() === String(name).toLowerCase()) hit = r.state || "";
+    });
+    return hit;
+  }
   function seats() {
     var names = {};
     if (state.room && state.room.speakers) state.room.speakers.forEach(function (s) { names[s.toLowerCase()] = s; });
@@ -310,7 +325,8 @@
   }
   function drawChips() {
     $("chips").innerHTML = seats().map(function (s) {
-      return '<button type="button" data-mention="' + esc(s) + '" aria-label="Mention ' + esc(s) + '">@' + esc(s) + "</button>";
+      var st = seatState(s);
+      return '<button type="button" data-mention="' + esc(s) + '" aria-label="Mention ' + esc(s) + (st ? ", " + esc(st) : "") + '">@' + esc(s) + badge(st) + "</button>";
     }).join("");
     $("wakes").innerHTML = state.wakes.map(function (s) {
       return '<button type="button" data-unwake="' + esc(s) + '" aria-label="Do not wake ' + esc(s) + '">@' + esc(s) + " ✕</button>";
@@ -322,6 +338,14 @@
       var n = m.slice(1); if (found.indexOf(n) < 0) found.push(n);
     });
     state.wakes = found; drawChips(); store.set("draft", text);
+    var busy = found.filter(function (n) { var st = seatState(n); return st === "working" || st === "asked-to-stop"; });
+    var gone = found.filter(function (n) { var st = seatState(n); return st === "silent" || st === "asleep"; });
+    var note = $("compose-note");
+    if (busy.length || gone.length) {
+      note.className = "compose-note amber";
+      note.textContent = (busy.length ? "@" + busy.join(", @") + " is in a task — the line will wait in its queue; or send an Eindri instead. " : "") +
+        (gone.length ? "@" + gone.join(", @") + " cannot answer now (" + gone.map(seatState).join(", ") + ")." : "");
+    } else if (/in a task|cannot answer now/.test(note.textContent)) { note.className = "compose-note"; note.textContent = ""; }
   }
   function setMode(mode) {
     state.mode = mode;
@@ -335,7 +359,7 @@
     var text = $("say").value.trim(); if (!text) return;
     var note = $("compose-note");
     note.className = "compose-note"; note.textContent = "handing your line to the room…";
-    fetch("/api/room/say", {
+    fetch("api/room/say", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-Valaskjalf": "1" },
       body: JSON.stringify({ text: text, mentions: state.wakes })
@@ -362,7 +386,7 @@
 
   /* ── refresh ── */
   function loadGlance() {
-    return getJSON("/api/glance").then(function (g) { state.glance = g; drawGlance(); if (state.route === "room") drawChips(); })
+    return getJSON("api/glance").then(function (g) { state.glance = g; drawGlance(); if (state.route === "room") drawChips(); })
       .catch(function (e) { $("top-meta").textContent = "the hall did not answer: " + e.message; });
   }
 

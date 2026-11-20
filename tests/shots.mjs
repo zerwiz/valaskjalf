@@ -7,7 +7,10 @@
 //   · no horizontal scroll at any size
 //   · on touch sizes, every visible control and row is at least 40 px tall
 //   · phone: the composer's bottom edge sits above the on-screen keyboard
-//   · tablet: the rail is icons (64 px), the glance is two columns; landscape room is list | composer
+//   · tablet 768: the rail is icons (64 px), the glance is two columns
+//   · laptop 1024: the rail is 240 px, two columns; landscape room is list | composer
+// SHOTS_COOKIE_FILE names a file holding a signed-in session cookie (`name=value`) for a base behind the real
+// gate; then no Remote-User header is sent, so the proof walks through the gate exactly as a browser does.
 //   · desktop: the rail is 240 px, it narrows with Ctrl+B and the choice survives a reload
 // A headless browser has no on-screen keyboard, so the phone keyboard is SIMULATED: the visual viewport is
 // shrunk by 336 px (a common phone keyboard height) and a labelled block is drawn where the keyboard sits.
@@ -20,6 +23,7 @@ import path from "node:path";
 
 const [base, out, who] = process.argv.slice(2, 5);
 const statesOnly = process.argv.includes("--states");
+const cookie = process.env.SHOTS_COOKIE_FILE ? fs.readFileSync(process.env.SHOTS_COOKIE_FILE, "utf8").trim() : "";
 if (!base || !out || !who) { console.error("usage: shots.mjs <base> <out> <identity> [--states]"); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
 const fails = [];
@@ -29,7 +33,11 @@ const ok = (cond, what) => { console.log(`${cond ? "PASS" : "FAIL"} ${what}`); i
 const browser = await chromium.launch(process.env.SHOTS_CHROMIUM ? { executablePath: process.env.SHOTS_CHROMIUM } : {});
 async function page(w, h, touch) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: touch ? 2 : 1,
-    isMobile: touch && w < 700, hasTouch: touch, extraHTTPHeaders: { "Remote-User": who } });
+    isMobile: touch && w < 768, hasTouch: touch, extraHTTPHeaders: cookie ? {} : { "Remote-User": who } });
+  if (cookie) {
+    const [name, ...rest] = cookie.split("=");
+    await ctx.addCookies([{ name, value: rest.join("="), domain: new URL(base).hostname, path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
+  }
   const p = await ctx.newPage();
   await p.goto(base + "/#glance", { waitUntil: "networkidle" });
   await p.waitForSelector(".panel", { timeout: 20000 });
@@ -99,11 +107,12 @@ if (statesOnly) {
     await shot(p, "desktop-1440x900-ask-the-council");
     await ctx.close();
   }
-  // ── TABLET 768×1024 and 1024×768 ──
+  // ── TABLET 768×1024 and LAPTOP 1024×768 ──
   for (const [w, h] of [[768, 1024], [1024, 768]]) {
-    const tag = `tablet-${w}x${h}`;
+    const tag = `${w >= 1024 ? "laptop" : "tablet"}-${w}x${h}`;
     const { ctx, p } = await page(w, h, true);
-    ok((await railWidth(p)) === 64, `${tag}: rail is icons, not a drawer (${await railWidth(p)} px)`);
+    const wantRail = w >= 1024 ? 240 : 64;
+    ok((await railWidth(p)) === wantRail, `${tag}: rail is ${wantRail === 64 ? "icons" : "240 px"}, not a drawer (${await railWidth(p)} px)`);
     ok((await columns(p)) === 2, `${tag}: glance in two columns (${await columns(p)})`);
     ok(await p.evaluate(() => getComputedStyle(document.getElementById("tabs")).display === "none"), `${tag}: no bottom tabs`);
     await noHScroll(p, tag); await touchTargets(p, tag); await rowsWhole(p, tag);
