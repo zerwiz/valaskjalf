@@ -3,19 +3,50 @@
 Valaskjálf is the operator's command hall, behind the suite's sign-in. It shows the whole fleet on one page,
 and it seats him in council with the agents that hold the arm on each machine. Only one identity may enter: his.
 
-This directory is the **shell**: the page, its three depths, and a small server that reads the doors which already
-answer on the machine it runs on. The collector that gathers every seat comes second (the operator's plan 334,
-phase 2). Until then, a panel whose door does not answer says so instead of showing a number.
+This directory is the hall: the page, its three depths, a small server that reads the doors which already answer,
+and the collector that asks every seat. It is **live**: the server pushes a panel to the page the moment its source
+changes, over Server-Sent Events. **Every row does something** when he clicks it, through a door the house already
+has, and every act leaves a Rune. A panel whose door does not answer says so instead of showing a number.
+`AUDIT.md` holds the panel-by-panel audit and the stack decision.
 
 ## The three depths
 
 | Depth | What it is | Where |
 |---|---|---|
-| **The rail** | 240 px of sections: Status · Council · Board · Mail · Crons · Work · Doors. It narrows to icons with tooltips (the button at its foot, or `Ctrl+B`), and the choice is remembered on this device. | left edge |
-| **The glance** | The default view and the only grid. The morning sentence first, composed from the counts below it. Then six fixed-height panels: fleet, now, workers, drift, refusals and unwired. Each has a title, one number, three rows, and an *and the rest* link that opens a side sheet. | `#glance` |
+| **The rail** | 240 px of sections: Status · Council · Alarms · Board · Mail · Crons · Work · Doors. It narrows to icons with tooltips (the button at its foot, or `Ctrl+B`), and the choice is remembered on this device. | left edge |
+| **The glance** | The default view. The morning sentence first, on its own card: the greeting on one line, then each clause on its own line, each a link to the panel it was counted from. Then six panels: fleet, now, workers, mail, pull requests and drift. Each has a title, one number, four rows, a live age, and an *and the rest* link that opens a side sheet. | `#glance` |
 | **The room** | The council, full width. The message list carries an attribution line (machine · harness · when). Mention chips mark who a line wakes. *Ask the council* shows the answers side by side, with disagreements marked, never merged. | `#room` |
 
-The other rail sections (Board, Mail, Crons, Work, Doors) open the panels that belong to them, full size.
+The other rail sections open the panels that belong to them, full size: Alarms (now · repeats · refusals), Board,
+Mail, Crons, Work (pull requests · workers · drift) and Doors.
+
+## Live
+
+The page holds one `EventSource` on `api/stream`. A watcher checks the home's records every half second (the wake
+queue, the Runes, the status shelf, the room, the mail store, the fleet registry) and re-reads exactly the panels
+built from what changed. Every other door keeps its own short clock. A changed panel is pushed whole; a re-measured
+one sends its new time, and every age on the page ticks each second. The top bar says which road the page hears
+on: *live stream*, or *polling every 15 s (stream shut)*, the fallback that runs only while the stream is shut.
+
+## Every row does something
+
+A click or Enter on a row opens its actions. Each goes to `POST api/act`, through a door that already exists, with
+fixed arguments, and each one that hands, changes or merges something writes one Rune (`hall.<kind>`). A toast names
+what was sent and where, with an undo where the door has one. The full table is in `AUDIT.md`.
+
+- **Alarm:** acknowledge · silence 1 h / 1 day · make it a card · open the source. **Seat:** read its pane · send it a
+  line · ask it to stop at a safe point. **Errand:** read report · answer its question · steer · close.
+  **Cron:** log tail · run it now. **Mail:** open · make it a card · ask for a draft reply. **Card:** tick · move ·
+  assign · comment. **Door:** probe now. **Council:** reply · mention · ask the council.
+- **PR: merge.** A click by him is his seal. The merge runs `gh pr merge --match-head-commit <the sha he saw>` under
+  **his** login only (`VALASKJALF_MERGE_LOGIN`); any other login is refused, and the button says whose it found. Only
+  a PR with gates **measured** green and an approved review merges on one click. A red, pending or unmeasured gate
+  (*no gates* is amber), a missing approval or a conflict needs a second *merge anyway*; a draft is never merged.
+  *Merge all green* re-checks each PR on the server and merges only the measured green, approved ones.
+- **Never from the page:** deleting anything, sending mail, or acting as anyone but him.
+
+**Keys:** `j`/`k` move between rows · Enter open · `1`–`9` choose · `a` acknowledge · `s` silence · `m` merge ·
+`x` tick · `u` undo · `g` then `g r a b m c w d` to go · `/` speak · `?` the keys.
 
 ## The four states
 
@@ -56,19 +87,22 @@ The collector asks every seat in `$YMIR_HOME/hodd/data/fleet.json` that has a ro
 every other seat by `ssh -o BatchMode=yes <user>@<tailnet> python3 -`, with the door handed on stdin. A seat that
 does not answer keeps its last answer, marked silent with its age.
 
-## What each panel reads (the shell)
+## What each panel reads
 
 | Panel | Door | Note |
 |---|---|---|
 | The fleet | every seat's door (`seatdoor.py`), through the collector; `bin/fleet/arm-send.sh --who` when no seat answers | one row per machine: its arm holder in one of the five seat states |
-| Now | `state/.wake-queue` in the operator's home | the events store is not written yet; all three line shapes in the queue are read |
-| Workers | every seat's errands, through the collector; `state/*.status` here when no seat answers | each errand in one of the five states; done-but-not-pushed and over-the-WIP-limit rows are bronze |
-| Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout | counted against `origin/main`, fetched at most every 15 min, never against local `main` |
-| Refusals | none yet | unconfigured until a JSON door is declared |
-| Unwired | none yet | unconfigured until a JSON door is declared |
-| Crons | `bin/time/nornir-cron-start.sh --status` | one line, not `--json`; a refusal is shown as down, with its reason |
-| His board · Mail | none yet | unconfigured until a JSON door is declared |
-| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | read only; writing goes to a declared door |
+| Now | the notify Runes (HIGH · CRITICAL, 24 h) and `state/.wake-queue` | plan 333's events store is not written yet; acknowledged and silenced keys are Runes too |
+| Repeats | the notify Runes, 7 days, grouped by their words | what keeps ringing: first seen, last seen, count |
+| Workers | every seat's errands, through the collector; `state/*.status` here when no seat answers | done-but-not-pushed and over-the-WIP-limit rows are bronze |
+| Mail | `bin/mail/threads.sh --json` | Gná's lanes: needs you · waiting on them · answered |
+| Pull requests | `gh pr list --json` for each repo in `VALASKJALF_GITHUB_REPOS` | gates from the status rollup; green and approved is bronze (it waits for his merge) |
+| Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout | fetched at most every 15 min, never against local `main` |
+| Crons | each seat's `nornir-cron-start.sh --status` and its `cron.log`, through the seat door | next run and exit codes are not written by the clock yet |
+| Refusals | the Runes: `gate-refused`, and notify lines that say *refused* | 24 h |
+| Doors | `bin/fleet/public-surfaces.py --json`, each door probed live | answering · listening but unrouted · configured but stale · absent; the address is never shown |
+| His board | Plane, `PLANE_API_BASE` + `PLANE_API_TOKEN` by reference, his place `VALASKJALF_BOARD_PLACE` | open cards, grouped by label |
+| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
 
 ### The seam the collector plugs into
 
@@ -96,7 +130,15 @@ Every value comes from the environment. Nothing private is written in this repos
 | `GIMLE_YMIR_ROOT` | `$HOME/ymir-runtime` | the Ymir runtime holding the doors |
 | `VALASKJALF_PIN` · `VALASKJALF_YMIR_CHECKOUT` | `$HOME/ymir-runtime` · `$HOME/ymir` | the release link and the checkout that drift is counted in |
 | `VALASKJALF_ROOM_DIR` | `<home>/hodd/rooms/the-fleet` | where the council's files are read |
-| `VALASKJALF_ROOM_DOOR` | (none) | the room's writer: it receives his line as JSON on stdin; without it, the composer keeps the draft and says why |
+| `VALASKJALF_ROOM_DOOR` | (none) | a room writer door: it receives his line as JSON on stdin (it wins over the file road) |
+| `VALASKJALF_ROOM_SPEAKER` | (none) | his own file in the room (`<name>.jsonl`); the hall is its one writer, and each `@mention` is handed to that seat's arm holder |
+| `VALASKJALF_ROOM_SYNC` | (none) | a command run after his line is written, to carry the room file to the fleet (the home's sync door) |
+| `VALASKJALF_GITHUB_REPOS` | (none) | `owner/name,…` whose open PRs the hall shows |
+| `VALASKJALF_MERGE_LOGIN` | (none) | his GitHub login; with it unset, or `gh` signed in as anyone else, nothing merges |
+| `VALASKJALF_KEEPER_MACHINE` | the host with role `heart` in the fleet registry | where *judge this PR* is asked |
+| `VALASKJALF_BOARD_PLACE` · `VALASKJALF_BOARD_ASSIGNEE` | (none) | his place on Plane as `<workspace>/<project>`; only cards assigned to this email or name, when set |
+| `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); only `PLANE_API_TOKEN` and `PLANE_API_BASE` are kept, in memory |
+| `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `0.5` · `15` | how often the records are checked; the stream's keep-alive |
 | `VALASKJALF_DOOR_<ID>` | (none) | a JSON door that serves panel `<id>` |
 | `VALASKJALF_WIP_LIMIT` | `3` | errands working at once on one seat before it is a bronze row |
 | `VALASKJALF_SILENT_SECONDS` · `VALASKJALF_STOP_HOURS` | `300` · `6` | when a heartbeat is silent; how far back a stop ask counts |
@@ -115,9 +157,14 @@ works under that prefix and at `/` alike.
 ## Prove it
 
 ```
-python3 apps/valaskjalf/tests/test_hall.py                       # 19 tests: states, seats, WIP, redaction, room, gate
+python3 apps/valaskjalf/tests/test_hall.py                       # 26 tests: states, seats, WIP, redaction, room, gate,
+                                                                 # the stream (a change within 2 s), acts, the merge law
 node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity>  # three sizes: screenshots + 35 measurements
 node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --states   # the four states drawn
+node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --live     # 390 and 1440: the sentence, every row
+                                                                            # clickable, the action sheet, the merge
+                                                                            # confirm (never clicked), the toast
+python3 apps/valaskjalf/tests/fixture_hall.py <dir>   # a hall of invented names, for shots that may be published
 ```
 
 The screenshot proof needs a browser automation library and a browser. `SHOTS_CHROMIUM` names a browser binary
@@ -125,8 +172,7 @@ when the library's own download is absent.
 
 ## What it will not do
 
-- **Merge, send, delete or fix anything.** Reading is not deciding. His line in the council is the only write, and
-  it goes to a declared door.
+- **Delete anything, send mail, or act as anyone but him.** A merge is his click, under his own login, never another's.
 - **Run a command composed from text on the page.** Every door has fixed arguments.
 - **Show a number it cannot source**, or speak for a seat that has not answered.
 - **Let in a second identity.**

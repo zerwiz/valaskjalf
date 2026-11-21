@@ -52,11 +52,13 @@ _FQDN = re.compile(r"\b(?:[a-z0-9-]+\.){2,}[a-z]{2,}\b", re.I)
 _PORT = re.compile(r"\bport\s+\d+\b", re.I)
 _HOSTPORT = re.compile(r"\b[a-z][a-z0-9.-]*:\d{2,5}\b", re.I)   # a host name leads; a clock (13:51) is not an address
 _HOMEPATH = re.compile(r"/(?:home|Users)/[^/\s]+")
+_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 
 
 def redact(text: str) -> str:
     """Strip what could locate a machine: addresses, full host names, ports, a home directory's owner."""
     text = str(text or "")
+    text = _EMAIL.sub("‹mail›", text)
     text = _IPV4.sub("‹address›", text)
     text = _IPV6.sub("‹address›", text)
     text = _HOSTPORT.sub("‹address›", text)
@@ -64,6 +66,19 @@ def redact(text: str) -> str:
     text = _PORT.sub("port ‹n›", text)
     text = _HOMEPATH.sub("~", text)
     return re.sub(r"‹address›:\d{2,5}\b", "‹address›", text)
+
+
+def read_tail(path: str, tail_bytes: int) -> list[str]:
+    """The last `tail_bytes` of a file as lines (the first, possibly cut, line dropped when the file is longer)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - tail_bytes))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    return lines[1:] if size > tail_bytes else lines
 
 
 def now_iso() -> str:
@@ -99,6 +114,10 @@ def ymir_home() -> str:
     return default if os.path.isdir(default) else ""
 
 
+def here_name() -> str:
+    return os.uname().nodename.split(".")[0]
+
+
 def ymir_root() -> str:
     """The Ymir runtime that holds the doors (`bin/…`). `GIMLE_YMIR_ROOT`, else `$HOME/ymir-runtime`."""
     for root in (os.environ.get("GIMLE_YMIR_ROOT", "").strip(), os.path.join(os.path.expanduser("~"), "ymir-runtime")):
@@ -127,6 +146,9 @@ def run_door(argv: list[str], timeout: float, cwd: str | None = None) -> str:
     return proc.stdout
 
 
+ACT_TYPES = {"alarm", "wake", "seat", "errand", "cron", "pr", "mail", "card", "door", "drift", "panel"}
+
+
 def json_door(env_key: str, timeout: float = 20) -> dict:
     """A panel served by a declared JSON door (`VALASKJALF_DOOR_<ID>`)."""
     line = os.environ.get(env_key, "").strip()
@@ -138,12 +160,25 @@ def json_door(env_key: str, timeout: float = 20) -> dict:
         raise DoorError("down", f"{os.path.basename(argv[0])} answered, but not with JSON") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("rows", []), list):
         raise DoorError("down", f"{os.path.basename(argv[0])} answered JSON without a rows list")
-    rows = [{"text": redact(r.get("text", "")), "meta": redact(r.get("meta", "")),
-             "tone": r.get("tone", "") if r.get("tone") in ("bronze", "amber", "red") else ""}
-            for r in doc.get("rows", []) if isinstance(r, dict)]
+    rows = []
+    for r in doc.get("rows", []):
+        if not isinstance(r, dict):
+            continue
+        row = {"text": redact(r.get("text", "")), "meta": redact(r.get("meta", "")),
+               "tone": r.get("tone", "") if r.get("tone") in ("bronze", "amber", "red") else ""}
+        if r.get("state") in ("idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished"):
+            row["state"] = r["state"]
+        act = r.get("act")
+        if isinstance(act, dict) and act.get("type") in ACT_TYPES:     # what the row IS; acts.py validates every field
+            row["act"] = {str(k)[:20]: (v if isinstance(v, (int, float, bool)) or v is None else redact(str(v))[:200])
+                          for k, v in list(act.items())[:16]}
+        rows.append(row)
     number = doc.get("number")
-    return {"number": number if isinstance(number, int) else len(rows),
-            "unit": str(doc.get("unit", "")), "rows": rows, "note": f"read from {env_key}"}
+    out = {"number": number if isinstance(number, int) else len(rows),
+           "unit": str(doc.get("unit", "")), "rows": rows, "note": f"read from {env_key}"}
+    if isinstance(doc.get("counts"), dict):
+        out["counts"] = {str(k): v for k, v in doc["counts"].items() if isinstance(v, int)}
+    return out
 
 
 # ── The collector: every seat's door, asked over the road the fleet already has ──────────────────────
@@ -279,20 +314,24 @@ def holder_row(seat: dict, now: float) -> dict:
     n, doc = seat["machine"], seat.get("doc")
     if seat["answer"] == "skip" and not doc:
         return {"text": f"{n} — dark", "meta": f"silent · {seat['reason']}", "tone": "amber", "state": "silent",
-                "machine": n}
+                "machine": n, "act": {"type": "seat", "machine": n, "seat": "", "pane": "", "state": "silent"}}
     if seat["answer"] != "live":
         age = f"; last answer {age_words(now - doc['measured_epoch'])} ago" if doc else "; never answered"
         who = (doc or {}).get("holder") or {}
         return {"text": f"{n} — {who.get('seat') or 'unnamed'}", "meta": f"silent · {seat['reason']}{age}",
-                "tone": "amber", "state": "silent", "machine": n, "seat": who.get("seat", "")}
+                "tone": "amber", "state": "silent", "machine": n, "seat": who.get("seat", ""),
+                "act": {"type": "seat", "machine": n, "seat": who.get("seat", ""), "pane": who.get("pane", ""),
+                        "state": "silent"}}
     h = doc.get("holder")
     if not h:
         why = "; ".join(doc.get("faults") or []) or "the seat answered without an arm"
         return {"text": f"{n} — unmeasured", "meta": redact(why)[:140], "tone": "amber", "state": "unmeasured",
-                "machine": n}
+                "machine": n, "act": {"type": "seat", "machine": n, "seat": "", "pane": "", "state": "unmeasured"}}
     tone = {"silent": "amber", "asked-to-stop": "bronze", "asleep": "red", "unmeasured": "amber"}.get(h["state"], "")
     return {"text": f"{n} — {h.get('seat') or 'unnamed'}", "meta": f"{h['state']} · {redact(h['why'])}",
-            "tone": tone, "state": h["state"], "machine": n, "seat": h.get("seat", "")}
+            "tone": tone, "state": h["state"], "machine": n, "seat": h.get("seat", ""),
+            "act": {"type": "seat", "machine": n, "seat": h.get("seat", ""), "pane": h.get("pane", ""),
+                    "state": h["state"]}}
 
 
 def read_seats_fleet() -> dict:
@@ -336,12 +375,17 @@ def read_seats_workers() -> dict:
             rows.append({"text": f"{e['id']} — {e['state']}",
                          "meta": f"{s['machine']} · {e.get('harness') or 'harness unread'}"
                                  f"{' · ' + e['model'] if e.get('model') else ''} · {redact(e['why'])}{stale}",
-                         "tone": tone, "state": e["state"], "machine": s["machine"]})
+                         "tone": tone, "state": e["state"], "machine": s["machine"],
+                         "act": {"type": "errand", "id": e["id"], "machine": s["machine"], "pane": e.get("pane", ""),
+                                 "state": e["state"], "word": e.get("word", ""),
+                                 "asks": bool(e.get("question"))}})
         for e in doc.get("finished", []):
             if e.get("pushed") is False and e.get("status_epoch") and now - e["status_epoch"] < 86400:
                 rows.append({"text": f"{e['id']} — done, not pushed",
                              "meta": f"{s['machine']} · {redact(e.get('line', ''))[:110]}",
-                             "tone": "bronze", "state": "finished", "machine": s["machine"]})
+                             "tone": "bronze", "state": "finished", "machine": s["machine"],
+                             "act": {"type": "errand", "id": e["id"], "machine": s["machine"],
+                                     "pane": e.get("pane", ""), "state": "finished", "word": e.get("word", "")}})
     for machine, n in over:
         rows.insert(0, {"text": f"{machine}: {n} working — over the WIP limit of {limit}",
                         "meta": "an arm holder does fast work only; more than this many errands at once is a queue",
@@ -481,7 +525,9 @@ def read_workers() -> dict:
             live += 1
         tone = {"needs-decision": "bronze", "blocked": "bronze", "failed": "red"}.get(word, "")
         rows.append({"text": f"{errand} — {word or 'no state word'}",
-                     "meta": f"{age_words(now - mtime)} ago · {redact(line)[:110]}", "tone": tone})
+                     "meta": f"{age_words(now - mtime)} ago · {redact(line)[:110]}", "tone": tone,
+                     "act": {"type": "errand", "id": errand, "machine": os.uname().nodename.split(".")[0],
+                             "word": word, "state": word, "asks": word == "needs-decision"}})
     panes = ""
     try:
         doc = json.loads(run_door(["herdr", "agent", "list"], timeout=10))
@@ -515,8 +561,9 @@ def read_drift() -> dict:
     head = run_door(["git", "-C", checkout, "rev-parse", "--short=12", "origin/main"], timeout=10).strip()
     rows = [
         {"text": f"this seat's pin {pin[:12]}", "meta": f"{behind} behind origin/main",
-         "tone": "amber" if behind else ""},
-        {"text": f"origin/main {head}", "meta": fetched, "tone": "amber" if "failed" in fetched else ""},
+         "tone": "amber" if behind else "", "act": {"type": "drift", "machine": here_name(), "behind": behind}},
+        {"text": f"origin/main {head}", "meta": fetched, "tone": "amber" if "failed" in fetched else "",
+         "act": {"type": "drift", "machine": here_name(), "behind": behind}},
     ]
     here = os.uname().nodename.split(".")[0]
     seen = False
@@ -527,10 +574,11 @@ def read_drift() -> dict:
         seen = True
         rows.append({"text": f"{seat['machine']} pin {h['pin'][:12]}",
                      "meta": f"{h.get('behind') or '?'} behind, as the seat counts it (its own main, maybe unfetched)",
-                     "tone": "amber" if h.get("behind") not in ("", "0", None) else ""})
+                     "tone": "amber" if h.get("behind") not in ("", "0", None) else "",
+                     "act": {"type": "drift", "machine": seat["machine"], "behind": h.get("behind")}})
     if not seen:
         rows.append({"text": "the other seats", "meta": "not measured yet — the collector has not read them",
-                     "tone": ""})
+                     "tone": "", "act": {"type": "panel", "panel": "fleet"}})
     return {"number": behind, "unit": "commits behind origin/main", "rows": rows,
             "note": "counted with git rev-list against origin/main, never local main"}
 
@@ -585,25 +633,37 @@ def unconfigured(env_key: str, what: str):
     return reader
 
 
+def _wired(name):
+    """A reader from wires.py, imported late so wires can import this module."""
+    def reader():
+        import wires
+        return getattr(wires, name)()
+    return reader
+
+
+def _local_crons_fallback():
+    return with_fallback(_wired("read_crons_fleet"), read_crons, "nornir-cron-start.sh --status here")()
+
+
+# `sources` names what each panel is built from, so the watcher can re-read a panel the moment its source changes.
 PANELS: dict[str, dict] = {
-    "fleet":    {"title": "The fleet", "every": 30, "depth": "glance",
+    "fleet":    {"title": "The fleet", "every": 30, "depth": "glance", "sources": ["fleet", "seats"],
                  "read": with_fallback(read_seats_fleet, read_fleet, "arm-send.sh --who")},
-    "now":      {"title": "Now", "read": read_now, "every": 20, "depth": "glance"},
-    "workers":  {"title": "Workers", "every": 30, "depth": "glance",
+    "now":      {"title": "Now", "every": 20, "depth": "glance", "sources": ["wakes", "runes"],
+                 "read": _wired("read_now")},
+    "workers":  {"title": "Workers", "every": 30, "depth": "glance", "sources": ["status", "seats"],
                  "read": with_fallback(read_seats_workers, read_workers, "state/*.status here")},
-    "drift":    {"title": "Drift", "read": read_drift, "every": 120, "depth": "glance"},
-    "refusals": {"title": "Refusals", "every": 60, "depth": "glance",
-                 "read": unconfigured("VALASKJALF_DOOR_REFUSALS",
-                                      "a JSON door listing what the wards refused in 24 h (none exists yet)")},
-    "unwired":  {"title": "Unwired", "every": 60, "depth": "glance",
-                 "read": unconfigured("VALASKJALF_DOOR_UNWIRED",
-                                      "a JSON door measuring every door and wire (none exists yet)")},
-    "crons":    {"title": "Crons", "read": read_crons, "every": 120, "depth": "section"},
-    "board":    {"title": "His board", "every": 120, "depth": "section",
-                 "read": unconfigured("VALASKJALF_DOOR_BOARD", "a JSON door over the board (plan 334 phase 5)")},
-    "mail":     {"title": "Mail", "every": 120, "depth": "section",
-                 "read": unconfigured("VALASKJALF_DOOR_MAIL",
-                                      "a JSON door over the mail lanes; mail state does not travel yet (plan 334 phase 5)")},
+    "mail":     {"title": "Mail", "every": 120, "depth": "glance", "sources": ["mail"], "read": _wired("read_mail")},
+    "prs":      {"title": "Pull requests", "every": 60, "depth": "glance", "sources": [], "read": _wired("read_prs")},
+    "drift":    {"title": "Drift", "read": read_drift, "every": 120, "depth": "glance", "sources": ["seats"]},
+    "repeats":  {"title": "Repeats", "every": 60, "depth": "section", "sources": ["runes"],
+                 "read": _wired("read_repeats")},
+    "refusals": {"title": "Refusals", "every": 60, "depth": "section", "sources": ["runes"],
+                 "read": _wired("read_refusals")},
+    "unwired":  {"title": "Doors", "every": 300, "depth": "section", "sources": [], "read": _wired("read_doors")},
+    "crons":    {"title": "Crons", "every": 120, "depth": "section", "sources": ["seats"],
+                 "read": _local_crons_fallback},
+    "board":    {"title": "His board", "every": 120, "depth": "section", "sources": [], "read": _wired("read_board")},
 }
 
 
@@ -624,6 +684,8 @@ class Board:
         self.good: dict[str, dict] = {}
         self.fail: dict[str, dict] = {}
         self.last_ok: dict[str, bool] = {}
+        self.sig: dict[str, str] = {}
+        self.listeners: list = []          # f(pid, changed: bool) — the event stream listens here
         self.path = os.path.join(state_dir, "cache.json") if state_dir else ""
         if self.path:
             try:
@@ -633,6 +695,19 @@ class Board:
                 self.good = {}
 
     def refresh(self, pid: str) -> None:
+        self._read(pid)
+        view = self.view(pid)
+        sig = json.dumps({k: view.get(k) for k in ("state", "number", "unit", "rows", "reason", "road")},
+                         sort_keys=True, default=str)
+        changed = sig != self.sig.get(pid)
+        self.sig[pid] = sig
+        for fn in list(self.listeners):
+            try:
+                fn(pid, changed)
+            except Exception:  # noqa: BLE001 — a listener's fault never stops a reading
+                pass
+
+    def _read(self, pid: str) -> None:
         try:
             result = read_panel(pid)
         except DoorError as exc:
@@ -692,6 +767,7 @@ def _shape(good: dict, now: float) -> dict:
     measured = good.get("measured", now)
     return {"number": good.get("number"), "unit": good.get("unit", ""), "rows": good.get("rows", []),
             "counts": good.get("counts"), "wip": good.get("wip"),
+            "states": good.get("states"), "members": good.get("members"),
             "total": len(good.get("rows", [])), "note": good.get("note", ""),
             "measured_at": _dt.datetime.fromtimestamp(measured, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "age": age_words(now - measured)}
@@ -721,28 +797,43 @@ def morning_sentence(views: dict[str, dict], name: str, hour: int) -> dict:
             return None
         return sum(1 for r in v["rows"] if r.get("tone") == tone)
 
+    def num(pid):
+        v = views.get(pid)
+        return v["number"] if v and v["state"] in ("live", "cached") and isinstance(v.get("number"), int) else 0
+
     wv = views.get("workers")
     wrows = wv["rows"] if wv and wv["state"] in ("live", "cached") else []
     stops = sum(1 for r in wrows if r.get("state") == "asked-to-stop")
     unpushed = sum(1 for r in wrows if r.get("state") == "finished")
     wip_over = [r for r in wrows if r.get("state") == "wip"]
-    loud = rows_of("now", "bronze") or 0
-    asks = sum(1 for r in wrows if r.get("tone") == "bronze" and not r.get("state"))   # free-text "asking" rows
-    need = asks + loud + stops + unpushed + len(wip_over)
+    loud = num("now")
+    asks = sum(1 for r in wrows if r.get("tone") == "bronze" and not r.get("state")) + \
+        sum(1 for r in wrows if (r.get("act") or {}).get("asks") and r.get("state"))
+    mail = num("mail")
+    pv = views.get("prs")
+    prows = pv["rows"] if pv and pv["state"] in ("live", "cached") else []
+    ready = sum(1 for r in prows if r.get("tone") == "bronze")
+    broken = sum(1 for r in prows if r.get("tone") == "red")
+    need = asks + loud + stops + unpushed + len(wip_over) + mail + ready
     if need:
-        bits = []
-        if asks:
-            bits.append(f"{asks} errand{'s' if asks != 1 else ''} asking")
-        if loud:
-            bits.append(f"{loud} loud wake{'s' if loud != 1 else ''}")
-        if stops:
-            bits.append(f"{stops} asked to stop and still working")
-        if unpushed:
-            bits.append(f"{unpushed} done but not pushed")
+        bits, first = [], ""
+        for n, word, pid in ((loud, f"loud alarm{'s' if loud != 1 else ''}", "now"),
+                             (mail, f"mail{'s' if mail != 1 else ''} waiting on you", "mail"),
+                             (ready, f"PR{'s' if ready != 1 else ''} green and approved, waiting for your merge", "prs"),
+                             (asks, f"errand{'s' if asks != 1 else ''} asking", "workers"),
+                             (stops, "asked to stop and still working", "workers"),
+                             (unpushed, "done but not pushed", "workers")):
+            if n:
+                bits.append(f"{n} {word}")
+                first = first or pid
         if wip_over:
             bits.append("over the WIP limit on " + ", ".join(r.get("machine", "?") for r in wip_over))
-        clauses.append({"text": f"{need} thing{'s' if need != 1 else ''} need you ({', '.join(bits)}).",
-                        "panel": "workers" if (asks or stops or unpushed or wip_over) else "now", "tone": "bronze"})
+            first = first or "workers"
+        clauses.append({"text": f"{need} thing{'s' if need != 1 else ''} need you: {', '.join(bits)}.",
+                        "panel": first, "tone": "bronze"})
+    if broken:
+        clauses.append({"text": f"{broken} pull request{'s have' if broken != 1 else ' has'} a red gate.",
+                        "panel": "prs", "tone": "red"})
     fleet = views.get("fleet")
     if fleet and fleet["state"] in ("live", "cached") and fleet.get("counts"):
         c = fleet["counts"]

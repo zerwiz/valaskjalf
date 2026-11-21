@@ -84,10 +84,10 @@ def scrub(text: str) -> str:
     return _FQDN.sub("‹host›", text)
 
 
-def run(argv: list[str], timeout: float = 15) -> tuple[int, str]:
+def run(argv: list[str], timeout: float = 15, both: bool = False) -> tuple[int, str]:
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        return p.returncode, p.stdout
+        return p.returncode, (p.stdout + p.stderr) if both else p.stdout
     except FileNotFoundError:
         return 127, ""
     except subprocess.TimeoutExpired:
@@ -241,6 +241,41 @@ def read_meta(path: str) -> dict:
     return meta
 
 
+def cron_status(root: str, state: str) -> dict:
+    """The seat's clock: nornir-cron-start.sh --status (one line), and the last runs its cron.log names."""
+    out: dict = {"state": "unread", "jobs": None, "invalid": 0, "last": [], "tail": []}
+    if root:
+        rc, text = run(["bash", os.path.join(root, "bin", "time", "nornir-cron-start.sh"), "--status"], timeout=20, both=True)
+        line = (text.strip().splitlines() or [""])[-1]
+        refused = re.search(r'"refused","([^"]*)"', text)
+        if refused:
+            out.update(state="refused", why=scrub(refused.group(1))[:160])
+        elif line.startswith("cron:"):
+            out["state"] = line.split(":", 1)[1].strip().split(" ")[0]
+            m = re.search(r"jobs=(\d+)", line)
+            out["jobs"] = int(m.group(1)) if m else None
+            m = re.search(r"invalid=(\d+)", line)
+            out["invalid"] = int(m.group(1)) if m else 0
+        else:
+            out.update(state="unread", why=f"nornir-cron-start.sh --status exited {rc}")
+    else:
+        out["why"] = "no Ymir runtime on this seat"
+    lines = read_lines(os.path.join(state, "cron.log"), 131072)
+    runs = []
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z?\s+cron run:\s+(\S+)", ln)
+        if m:
+            ep = time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")) - time.timezone
+            after = " ".join(lines[i + 1:i + 6]).lower()
+            mark = "said failed" if re.search(r"\bfail(ed|ure)?\b|exit(ed)? [1-9]|traceback", after) else ""
+            runs.append({"job": os.path.basename(m.group(2)), "epoch": ep, "mark": mark})
+        elif re.match(r"^\d{4}-\d{2}-\d{2}T.*cron retired", ln):
+            out["retired"] = scrub(ln)[:160]
+    out["last"] = runs[-8:]
+    out["tail"] = [scrub(x)[:200] for x in lines[-40:]]
+    return out
+
+
 # ── the five states ───────────────────────────────────────────────────────────────────────────────────────
 def classify(pane: dict | None, panes_read: bool, *, finished: bool = False, stop_after: float | None = None,
              turn_began: float | None = None, heartbeat_age: float | None = None, silent_after: float = 300,
@@ -306,6 +341,8 @@ def report() -> dict:
     queue = wake_queue(state)
     doc["queue"] = {k: queue.get(k) for k in ("read", "length", "oldest_epoch")}
 
+    doc["cron"] = cron_status(runtime(), state)
+
     # the arm holder
     lease = arm_lease(runtime(), faults)
     if lease.get("held") is not None:
@@ -357,6 +394,7 @@ def report() -> dict:
             st, why = classify(panes.get(pane_id) if pane_id else None, panes_read, finished=finished,
                                stop_after=stops_to.get(pane_id), turn_began=launched or None)
         row = {"id": eid, "state": st, "why": why, "word": word or "", "line": scrub(line)[:160],
+               "question": bool(h) and os.path.isfile(os.path.join(h, "state", "eindri-questions", eid + ".md")),
                "harness": meta.get("harness", ""), "model": meta.get("model", ""), "pane": pane_id,
                "launched_epoch": launched or None, "status_epoch": mtime or None}
         if finished:

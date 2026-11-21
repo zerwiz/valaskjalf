@@ -1,6 +1,13 @@
-/* Valaskjálf — the hall's page. Plain script, no build. It reads the hall's own JSON doors and draws
-   three depths: the rail, the glance, the room. Every value it shows came from a door; a value the door
-   did not give is drawn as a state (cached · down · unconfigured), never as a zero. */
+/* Valaskjálf — the hall's page. Plain script, no build. It reads the hall's own doors and draws three depths: the
+   rail, the glance, the room. Every value it shows came from a door; a value the door did not give is drawn as a
+   state (cached · down · unconfigured), never as a zero.
+
+   LIVE. One EventSource (api/stream) pushes a panel the moment its source changes. While the stream is shut the
+   page polls every 15 s, and the top bar says which road is answering. Every panel's age ticks each second.
+
+   EVERY ROW DOES SOMETHING. A click (or Enter) on a row opens its actions; each goes to api/act, through a door that
+   already exists, and each leaves a Rune. A toast names what was sent and where, with an undo where the door has
+   one. Keys: j/k move · Enter open · a acknowledge · s silence · m merge · g then g/r/m/w/b/c/d/a go · ? the keys. */
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
@@ -14,6 +21,7 @@
   var ICONS = {
     status: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     council: '<path d="M4 5h16v10H9l-5 4z"/>',
+    alarms: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>',
     board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
     mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
     crons: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -21,23 +29,27 @@
     doors: '<rect x="5" y="3" width="14" height="18" rx="1"/><circle cx="15" cy="12" r="1"/>'
   };
   var SECTIONS = [
-    { id: "status", label: "Status", tip: "Status — the glance", route: "glance" },
-    { id: "council", label: "Council", tip: "Council — the room", route: "room" },
-    { id: "board", label: "Board", tip: "Board — his cards", route: "section/board", panels: ["board"],
-      intro: "His open cards, grouped by label. The board's door is not wired to the hall yet." },
-    { id: "mail", label: "Mail", tip: "Mail — the lanes", route: "section/mail", panels: ["mail"],
-      intro: "Needs you · waiting on them · answered. Mail state does not travel to this machine yet." },
-    { id: "crons", label: "Crons", tip: "Crons — the clock", route: "section/crons", panels: ["crons"],
-      intro: "What the clock runs on this seat. The other seats' clocks come with the collector." },
-    { id: "work", label: "Work", tip: "Work — errands and drift", route: "section/work", panels: ["workers", "drift", "refusals"],
-      intro: "Every errand and whether it landed, how far the pin has drifted, and what the wards refused." },
-    { id: "doors", label: "Doors", tip: "Doors — what is wired", route: "section/doors", panels: ["unwired"],
-      intro: "Every door and every wire: answering · listening but unrouted · configured but stale · absent." }
+    { id: "status", label: "Status", tip: "Status — the glance (g g)", route: "glance", key: "g" },
+    { id: "council", label: "Council", tip: "Council — the room (g r)", route: "room", key: "r" },
+    { id: "alarms", label: "Alarms", tip: "Alarms — now, repeats, refusals (g a)", route: "section/alarms", key: "a",
+      panels: ["now", "repeats", "refusals"],
+      intro: "What rang, what keeps ringing, and what the wards refused. Click a row to acknowledge it, silence it, or make it a card." },
+    { id: "board", label: "Board", tip: "Board — his cards (g b)", route: "section/board", panels: ["board"], key: "b",
+      intro: "His open cards, grouped by label. Click a card to tick it, move it, assign it or comment." },
+    { id: "mail", label: "Mail", tip: "Mail — the lanes (g m)", route: "section/mail", panels: ["mail"], key: "m",
+      intro: "Needs you · waiting on them · answered. Click a thread to open it, make it a card, or ask for a draft reply." },
+    { id: "crons", label: "Crons", tip: "Crons — every seat's clock (g c)", route: "section/crons", panels: ["crons"], key: "c",
+      intro: "What each seat's clock runs. Click a clock for its log, a job to ask its seat to run it now." },
+    { id: "work", label: "Work", tip: "Work — PRs, errands, drift (g w)", route: "section/work", panels: ["prs", "workers", "drift"], key: "w",
+      intro: "Open pull requests and their gates, every errand and whether it landed, and how far the pin has drifted." },
+    { id: "doors", label: "Doors", tip: "Doors — what is wired (g d)", route: "section/doors", panels: ["unwired"], key: "d",
+      intro: "Every door in the services register, probed: answering · listening but unrouted · configured but stale · absent." }
   ];
-  var GLANCE = ["fleet", "now", "workers", "drift", "refusals", "unwired"];
-  var VISIBLE_ROWS = 3;   // what a fixed-height panel holds whole; the rest open in the side sheet
+  var GLANCE = ["fleet", "now", "workers", "mail", "prs", "drift"];
+  var VISIBLE_ROWS = 4;   // what a glance panel holds whole; the rest open in the side sheet
 
-  var state = { glance: null, room: null, mode: "lines", wakes: [], route: "glance" };
+  var state = { glance: null, room: null, mode: "lines", wakes: [], route: "glance", road: "connecting",
+                replyTo: null, hidden: {} };
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -50,12 +62,18 @@
       return r.json();
     });
   }
-  function ago(iso) {
-    var t = Date.parse(iso); if (isNaN(t)) return "time unread";
-    var s = Math.max(0, Math.round((Date.now() - t) / 1000));
-    if (s < 90) return s + "s ago"; if (s < 5400) return Math.round(s / 60) + " min ago";
-    if (s < 172800) return Math.round(s / 3600) + " h ago"; return Math.round(s / 86400) + " d ago";
+  function post(url, body) {
+    return fetch(url, { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Valaskjalf": "1" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); });
   }
+  function secs(iso) { var t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 1000)); }
+  function ageWords(s) {
+    if (s == null) return "time unread";
+    if (s < 90) return s + "s"; if (s < 5400) return Math.round(s / 60) + " min";
+    if (s < 172800) return Math.round(s / 3600) + " h"; return Math.round(s / 86400) + " d";
+  }
+  function ago(iso) { var s = secs(iso); return s == null ? "time unread" : ageWords(s) + " ago"; }
 
   /* ── the rail ── */
   function drawRail() {
@@ -67,8 +85,7 @@
   }
   function setRail(mode) {
     shell.setAttribute("data-rail", mode);
-    var btn = $("rail-collapse");
-    var wide = mode !== "icons";
+    var btn = $("rail-collapse"), wide = mode !== "icons";
     btn.setAttribute("aria-label", wide ? "Narrow the rail to icons" : "Widen the rail");
     btn.setAttribute("data-tip", wide ? "Narrow the rail (Ctrl+B)" : "Widen the rail (Ctrl+B)");
     btn.querySelector(".label").innerHTML = (wide ? "Narrow the rail" : "Widen the rail") + " <kbd>Ctrl B</kbd>";
@@ -86,10 +103,10 @@
   /* ── routing: #glance · #room · #section/<id> ── */
   function route() {
     var h = (location.hash || "#glance").slice(1);
+    var isSection = h.indexOf("section/") === 0;
+    if (h !== "room" && !isSection) h = "glance";
     state.route = h;
     var sec = SECTIONS.filter(function (s) { return s.route === h; })[0] || SECTIONS[0];
-    var isSection = h.indexOf("section/") === 0;
-    if (h !== "room" && !isSection) { h = "glance"; state.route = h; }
     $("view-glance").hidden = h !== "glance";
     $("view-room").hidden = h !== "room";
     $("view-section").hidden = !isSection;
@@ -98,51 +115,53 @@
     });
     $("tab-glance").removeAttribute("aria-current"); $("tab-room").removeAttribute("aria-current");
     $("tab-" + (h === "room" ? "room" : "glance")).setAttribute("aria-current", "page");
-    $("view-title").textContent = h === "room" ? "The room" : h.indexOf("section/") === 0 ? sec.label : "The glance";
-    document.title = (h === "room" ? "The room" : h.indexOf("section/") === 0 ? sec.label : "The glance") + " · Valaskjálf";
-    if (h.indexOf("section/") === 0) drawSection(sec);
-    if (h === "room") loadRoom();
+    var title = h === "room" ? "The room" : isSection ? sec.label : "The glance";
+    $("view-title").textContent = title;
+    document.title = title + " · Valaskjálf";
+    if (isSection) drawSection(sec);
+    if (h === "room") { if (state.room) drawRoom(); else loadRoom(); }
     if (isPhone()) drawer(false);
     window.scrollTo(0, 0);
   }
 
   /* ── the glance ── */
-  function panelHTML(p, rows) {
-    var cls = "panel " + p.state;
-    var chip = p.state === "live" ? "live · " + esc(p["age"] || "now")
-      : p.state === "cached" ? "cached · " + esc(p["age"]) + " old"
-      : p.state === "down" ? "down" : "unconfigured";
-    var figure;
-    if (p.state === "live" || p.state === "cached") {
-      figure = '<div class="figure"><b>' + esc(p.number) + '</b><span>' + esc(p.unit) + "</span></div>";
-    } else {
-      figure = '<div class="figure"><b>' + (p.state === "down" ? "DOWN" : "NOT SET") + "</b></div>";
-    }
+  function chipText(p) {
+    if (p.state === "live") return "live · " + esc(ageWords(secs(p.measured_at)));
+    if (p.state === "cached") return "cached · " + esc(ageWords(secs(p.measured_at))) + " old";
+    return p.state === "down" ? "down" : "not set";
+  }
+  function visibleRows(p) {
+    return (p.rows || []).filter(function (r) { return !(r.act && r.act.key && state.hidden[r.act.key]); });
+  }
+  function panelHTML(p, full) {
+    var live = p.state === "live" || p.state === "cached";
+    var figure = live ? '<div class="figure"><b>' + esc(p.number) + '</b><span>' + esc(p.unit) + "</span></div>"
+      : '<div class="figure"><b>' + (p.state === "down" ? "DOWN" : "NOT SET") + "</b></div>";
     var reason = "";
-    if (p.state === "cached") reason = '<div class="reason">The door did not answer now: ' + esc(p.reason) + ". Showing what it said " + esc(p["age"]) + " ago.</div>";
+    if (p.state === "cached") reason = '<div class="reason">The door did not answer now: ' + esc(p.reason) + ". Showing its last answer.</div>";
     if (p.state === "down") reason = '<div class="reason">' + esc(p.reason) + "</div>";
     if (p.state === "unconfigured") {
       var parts = String(p.reason).split(" — ");
       reason = '<div class="reason">Needs <code>' + esc(parts[0]) + "</code>" + (parts[1] ? " — " + esc(parts.slice(1).join(" — ")) : "") + "</div>";
     }
-    var list = rows || p.rows || [];
-    var shown = list.slice(0, VISIBLE_ROWS);
-    var body = "";
-    if (p.state === "live" || p.state === "cached") {
-      body = shown.length ? '<ul class="rows">' + shown.map(rowHTML).join("") + "</ul>"
-        : '<p class="quiet">nothing here — a quiet night</p>';
-    } else {
-      body = '<ul class="rows"></ul>';
-    }
+    var list = visibleRows(p), shown = full ? list : list.slice(0, VISIBLE_ROWS);
+    var body = live ? (shown.length ? '<ul class="rows">' + shown.map(function (r) { return rowHTML(r, p.id, (p.rows || []).indexOf(r)); }).join("") + "</ul>"
+      : '<p class="quiet">nothing here — a quiet night</p>') : "";
     var rest = list.length - shown.length;
+    var extra = p.id === "prs" && live ? greenButton(p) : "";
     var more = rest > 0 ? '<button class="more" type="button" data-panel="' + p.id + '">and the rest · ' + rest + " more →</button>"
-      : (p.state === "live" || p.state === "cached") ? '<button class="more" type="button" data-panel="' + p.id + '">open →</button>' : "";
-    var road = esc(p.road) + (p.measured_at ? " · " + esc(ago(p.measured_at)) : "");
-    var note = p.note && (p.state === "live" || p.state === "cached") ? '<div class="note" title="' + esc(p.note) + '">' + esc(p.note) + "</div>" : "";
-    return '<article class="' + cls + '" data-state="' + p.state + '" id="panel-' + p.id + '" aria-label="' + esc(p.title) + ", " + p.state + '">' +
-      '<div class="panel-head"><h2>' + esc(p.title) + '</h2><span class="chip">' + chip + "</span></div>" +
-      figure + reason + note + body +
-      '<div class="panel-foot">' + more + '<span class="road" title="which road answered">road: ' + road + "</span></div></article>";
+      : live && !full ? '<button class="more" type="button" data-panel="' + p.id + '">open →</button>' : "";
+    return '<article class="panel ' + p.state + (full ? " full" : "") + '" data-state="' + p.state + '" id="panel-' + p.id + '" aria-label="' + esc(p.title) + ", " + p.state + '">' +
+      '<div class="panel-head"><h2>' + esc(p.title) + '</h2><span class="chip" data-age="' + esc(p.measured_at || "") + '" data-st="' + p.state + '">' + chipText(p) + "</span></div>" +
+      figure + reason + body +
+      '<div class="panel-foot">' + more + extra + '<span class="road" title="' + esc(p.note || "which road answered") + '">road: ' + esc(p.road) + "</span></div></article>";
+  }
+  /* green = measured green and approved, as the server reads it (wires.second_click_reasons): no reason listed in
+     act.why. "no gates" and "running" are amber, never green — a green that was not measured is not a green. */
+  function isGreen(a) { return !!a && Array.isArray(a.why) && a.why.length === 0 && a.gate_tone === "" && !a.draft; }
+  function greenButton(p) {
+    var green = (p.rows || []).filter(function (r) { return isGreen(r.act); });
+    return green.length ? '<button class="more go" type="button" data-green="1">merge all green · ' + green.length + "</button>" : "";
   }
   var STATE_WORDS = { idle: 1, working: 1, silent: 1, "asked-to-stop": 1, asleep: 1, unmeasured: 1, wip: 1, finished: 1 };
   function badge(st) {
@@ -150,48 +169,55 @@
     var word = st === "wip" ? "over wip" : st === "finished" ? "unpushed" : st;
     return '<span class="st st-' + esc(st) + '">' + esc(word) + "</span>";
   }
-  function rowHTML(r) {
-    return '<li class="' + esc(r.tone || "") + '"><span class="t" title="' + esc(r.text) + '">' + badge(r.state) + esc(r.text) +
-      '</span><span class="m" title="' + esc(r.meta) + '">' + esc(r.meta) + "</span></li>";
+  function rowHTML(r, pid, i) {
+    var act = r.act && ACTIONS[r.act.type];
+    return '<li class="' + esc(r.tone || "") + (act ? " can" : "") + '"' + (act ? ' tabindex="0" role="button" data-p="' + esc(pid) + '" data-i="' + i + '" aria-haspopup="dialog"' : "") +
+      '><span class="t" title="' + esc(r.text) + '">' + badge(r.state) + esc(r.text) +
+      '</span><span class="m" title="' + esc(r.meta) + '">' + esc(r.meta) + "</span>" + (act ? '<span class="go-ico" aria-hidden="true">›</span>' : "") + "</li>";
   }
   function drawSentence(s) {
-    var html = '<span class="greet">' + esc(s.greeting) + "</span> ";
-    html += s.clauses.map(function (c) {
-      var inner = esc(c.text);
-      var tone = c.tone ? ' class="' + esc(c.tone) + '"' : "";
-      return c.panel ? '<a href="#glance" data-jump="' + esc(c.panel) + '"' + tone + ">" + inner + "</a>" : "<span" + tone + ">" + inner + "</span>";
-    }).join(" ");
-    $("sentence").innerHTML = html;
+    var clauses = s.clauses.map(function (c) {
+      var inner = esc(c.text), tone = c.tone ? " " + esc(c.tone) : "";
+      return "<li class='clause" + tone + "'>" + (c.panel ? '<a href="#glance" data-jump="' + esc(c.panel) + '">' + inner + ' <span aria-hidden="true">→</span></a>' : inner) + "</li>";
+    }).join("");
+    $("sentence").innerHTML = '<p class="greet">' + esc(s.greeting) + '</p><ul class="clauses">' + clauses + "</ul>";
   }
   function drawGlance() {
     var g = state.glance; if (!g) return;
     drawSentence(g.sentence);
-    $("grid").innerHTML = GLANCE.map(function (id) { return panelHTML(g.panels[id]); }).join("");
+    $("grid").innerHTML = GLANCE.map(function (id) { return g.panels[id] ? panelHTML(g.panels[id]) : ""; }).join("");
     drawPeek(g.council);
-    $("top-meta").textContent = "measured " + ago(g.measured_at) + " · " + countStates(g.panels);
-    // rail counts: what needs him shows bronze
-    var needs = (g.panels.workers.rows || []).filter(function (r) { return r.tone === "bronze"; }).length;
-    setCount("status", needs ? needs : "", needs ? "bronze" : "");
-    setCount("council", g.council && g.council.count != null ? g.council.count : "", "");
-    var w = g.panels.workers; setCount("work", w.state === "live" || w.state === "cached" ? w.number : "", "");
-    var c = g.panels.crons; setCount("crons", c.state === "live" || c.state === "cached" ? c.number : "", "");
+    drawMeta();
+    drawCounts();
     if (state.route.indexOf("section/") === 0) {
       var sec = SECTIONS.filter(function (s) { return s.route === state.route; })[0];
       if (sec) drawSection(sec);
     }
   }
-  function countStates(panels) {
+  function drawMeta() {
+    var g = state.glance; if (!g) return;
     var n = { live: 0, cached: 0, down: 0, unconfigured: 0 };
-    GLANCE.forEach(function (id) { n[panels[id].state]++; });
-    return n.live + " live · " + n.cached + " cached · " + n.down + " down · " + n.unconfigured + " not set";
+    Object.keys(g.panels).forEach(function (id) { n[g.panels[id].state]++; });
+    $("top-meta").innerHTML = '<span class="road-dot ' + esc(state.road) + '" title="how the page hears the hall"></span>' +
+      esc(state.road === "stream" ? "live stream" : state.road === "poll" ? "polling every 15 s (stream shut)" : "connecting…") +
+      '<span class="counts"> · ' + n.live + " live · " + n.cached + " cached · " + n.down + " down · " + n.unconfigured + " not set</span>";
+  }
+  function drawCounts() {
+    var g = state.glance; if (!g) return;
+    var P = g.panels;
+    var needs = (P.workers.rows || []).filter(function (r) { return r.tone === "bronze"; }).length;
+    setCount("status", needs || "", needs ? "bronze" : "");
+    setCount("council", g.council && g.council.count != null ? g.council.count : "", "");
+    function num(id, tone) { var p = P[id]; setCount(id === "now" ? "alarms" : id === "prs" ? "work" : id === "unwired" ? "doors" : id, p && (p.state === "live" || p.state === "cached") && p.number ? p.number : "", tone || ""); }
+    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons"); num("board"); num("unwired", "bronze");
   }
   function setCount(sec, value, tone) {
     var el = document.querySelector('[data-count="' + sec + '"]'); if (!el) return;
     el.textContent = value === "" || value == null ? "" : value;
-    el.className = "count" + (tone ? " " + tone : "");
+    el.className = "count" + (tone && value ? " " + tone : "");
     var item = el.parentNode, dot = item.querySelector(".dot");
-    if (tone === "bronze" && !dot) { dot = document.createElement("i"); dot.className = "dot"; item.appendChild(dot); }
-    if (tone !== "bronze" && dot) dot.remove();
+    if (tone === "bronze" && value && !dot) { dot = document.createElement("i"); dot.className = "dot"; item.appendChild(dot); }
+    if ((tone !== "bronze" || !value) && dot) dot.remove();
   }
   function drawPeek(c) {
     var el = $("council-peek");
@@ -201,46 +227,258 @@
     if (c.state !== "live") { el.innerHTML = head + '<div class="reason">' + esc(c.reason) + "</div>"; return; }
     el.innerHTML = head + (c.last.length ? '<ol class="messages">' + c.last.map(msgHTML).join("") + "</ol>"
       : '<p class="quiet">nothing here — a quiet night</p>');
-    var badge = $("tab-badge"); badge.hidden = !c.open_asks; badge.textContent = c.open_asks || "";
+    var b = $("tab-badge"); b.hidden = !c.open_asks; b.textContent = c.open_asks || "";
   }
   function drawSection(sec) {
     var g = state.glance;
-    $("section-intro").innerHTML = '<p class="sentence">' + esc(sec.intro || "") + "</p>";
+    $("section-intro").innerHTML = '<p class="intro">' + esc(sec.intro || "") + "</p>";
     if (!g) { $("section-grid").innerHTML = ""; return; }
-    $("section-grid").innerHTML = (sec.panels || []).map(function (id) { return panelHTML(g.panels[id]); }).join("");
+    $("section-grid").innerHTML = (sec.panels || []).map(function (id) { return g.panels[id] ? panelHTML(g.panels[id], true) : ""; }).join("");
+  }
+  /* patch one panel where it is drawn, without redrawing the page */
+  function patchPanel(view) {
+    var g = state.glance; if (!g) return;
+    g.panels[view.id] = view;
+    document.querySelectorAll("#panel-" + view.id).forEach(function (el) {
+      var full = el.classList.contains("full");
+      var tmp = document.createElement("div"); tmp.innerHTML = panelHTML(view, full);
+      var fresh = tmp.firstChild; fresh.classList.add("flash");
+      el.replaceWith(fresh);
+      setTimeout(function () { fresh.classList.remove("flash"); }, 900);
+    });
+    drawMeta(); drawCounts();
+  }
+  function tickAges() {
+    document.querySelectorAll(".chip[data-age]").forEach(function (c) {
+      var st = c.getAttribute("data-st"); var iso = c.getAttribute("data-age");
+      if (st === "live") c.textContent = "live · " + ageWords(secs(iso));
+      else if (st === "cached") c.textContent = "cached · " + ageWords(secs(iso)) + " old";
+    });
   }
 
   /* ── the side sheet ── */
   var lastFocus = null;
   function openSheet(title, html) {
-    lastFocus = document.activeElement;
+    if ($("sheet").hidden) lastFocus = document.activeElement;
     $("sheet-title").textContent = title;
     $("sheet-body").innerHTML = html;
     $("sheet").hidden = false; $("sheet-scrim").hidden = false;
-    $("sheet-close").focus();
+    var first = $("sheet-body").querySelector("button.act, textarea, select");
+    (first || $("sheet-close")).focus();
   }
   function closeSheet() {
     $("sheet").hidden = true; $("sheet-scrim").hidden = true;
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+    if (lastFocus && lastFocus.focus && document.contains(lastFocus)) lastFocus.focus();
   }
   function openPanel(id) {
     getJSON("api/panel/" + encodeURIComponent(id)).then(function (p) {
+      state.glance.panels[id] = p;
       var head = '<p class="note">' + esc(p.state) + (p.measured_at ? " · measured " + esc(ago(p.measured_at)) : "") + " · road: " + esc(p.road) + "</p>";
-      if (p.note) head += '<p class="note">' + esc(p.note) + "</p>";
+      if (p.note) head += '<p class="note wrap">' + esc(p.note) + "</p>";
       if (id === "fleet" || id === "workers") head += '<div class="legend">' + ["idle", "working", "silent", "asked-to-stop", "asleep"].map(badge).join("") +
         '<span>· a seat whose pane cannot be found is ' + badge("unmeasured") + "never guessed</span></div>";
-      var body = p.rows && p.rows.length ? '<ul class="rows">' + p.rows.map(rowHTML).join("") + "</ul>"
+      var rows = visibleRows(p);
+      var body = rows.length ? '<ul class="rows">' + rows.map(function (r) { return rowHTML(r, id, (p.rows || []).indexOf(r)); }).join("") + "</ul>"
         : p.state === "live" || p.state === "cached" ? '<p class="quiet">nothing here — a quiet night</p>'
         : '<div class="reason">' + esc(p.reason) + "</div>";
-      openSheet(p.title + (p.number != null ? " · " + p.number : ""), head + body);
+      openSheet(p.title + (p.number != null ? " · " + p.number : ""), head + (id === "prs" ? greenButton(p) : "") + body);
     }).catch(function (e) { openSheet("Not read", '<div class="reason">' + esc(e.message) + "</div>"); });
+  }
+
+  /* ── actions: what each kind of row can do ── */
+  function gmail(t) { return "https://mail.google.com/mail/u/0/#all/" + encodeURIComponent(t); }
+  var ACTIONS = {
+    alarm: function (a, r) { return [
+      { label: "Acknowledge", key: "a", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
+      { label: "Silence this key for 1 hour", key: "s", kind: "alarm.silence", body: { key: a.key, hours: 1, text: r.text }, hide: a.key },
+      { label: "Silence this key for 1 day", kind: "alarm.silence", body: { key: a.key, hours: 24, text: r.text }, hide: a.key },
+      { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: r.meta } },
+      { label: "Open the source (the Runes line)", show: "The source: the Runes ledger ($YMIR_HOME/hodd/memory/runes_audit.md), carved by " + (a.actor || "?") + ".\n\n" + r.text + "\n\n" + r.meta }]; },
+    wake: function (a, r) { return [
+      { label: "Acknowledge (leave the queue as it is; hide it here)", key: "a", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
+      { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: "a wake in the queue: " + r.meta } },
+      { label: "Open the source (the wake line)", show: "The source: the wake queue (state/.wake-queue).\n\n" + r.text + "\n\n" + r.meta }]; },
+    seat: function (a) { return [
+      a.pane ? { label: "Read its pane's last lines", kind: "seat.read", body: { machine: a.machine, pane: a.pane }, read: true }
+             : { label: "Read its pane — no pane recorded for this arm", disabled: true },
+      { label: "Send it a line (the arm wire)", input: "Your line to the arm holder on " + a.machine, kind: "seat.tell", body: { machine: a.machine } },
+      { label: "Ask it to stop at a safe point", kind: "seat.stop", body: { machine: a.machine }, confirm: "Ask the arm holder on " + a.machine + " to stop at a safe point?" },
+      { label: "Mention it in the council", room: a.seat || a.machine }]; },
+    errand: function (a) { var list = [
+      { label: "Read its report", kind: "errand.report", body: { id: a.id }, read: true },
+      { label: "Steer it — one line into its pane", input: "One line to " + a.id, kind: "errand.steer", body: { id: a.id, machine: a.machine } }];
+      if (a.asks || a.word === "needs-decision") list.splice(1, 0, { label: "Read its question", kind: "errand.question", body: { id: a.id }, read: true },
+        { label: "Answer its question", input: "Your answer to " + a.id, kind: "errand.answer", body: { id: a.id, machine: a.machine } });
+      list.push({ label: "Close it as done", kind: "errand.close", body: { id: a.id, machine: a.machine, terminal: "done" }, confirm: "Close " + a.id + " as done?" },
+        { label: "Close it as failed", kind: "errand.close", body: { id: a.id, machine: a.machine, terminal: "failed" }, confirm: "Close " + a.id + " as failed?" });
+      return list; },
+    cron: function (a) { var list = [{ label: "Read " + a.machine + "'s cron log tail", kind: "cron.tail", body: { machine: a.machine }, read: true }];
+      if (a.job) list.push({ label: "Run " + a.job + " now (an ask to that seat)", kind: "cron.run", body: { machine: a.machine, job: a.job }, confirm: "Ask " + a.machine + " to run " + a.job + " now?" });
+      return list; },
+    pr: function (a) { return [
+      { label: "Merge… (as you)", key: "m", merge: a },
+      a.url ? { label: "Open on GitHub", href: a.url } : { label: "Open on GitHub — no link", disabled: true },
+      { label: "Ask the heart's keeper to judge it", kind: "pr.judge", body: { repo: a.repo, number: a.number } }]; },
+    mail: function (a) { return [
+      { label: "Open the thread in mail", href: gmail(a.thread) },
+      { label: "Make it a card on his board", kind: "card.make", body: { title: "Mail: " + a.subject, source: "mail thread " + a.thread } },
+      { label: "Ask for a draft reply (waits for your approval; nothing is sent)", input: "What the reply should say (optional)", optional: true, kind: "mail.draft", body: { thread: a.thread, subject: a.subject } }]; },
+    card: function (a, r, p) {
+      var states = (p && p.states) || [], members = (p && p.members) || [];
+      return [
+        { label: "Tick it done", key: "x", kind: "card.tick", body: { id: a.id, seq: a.seq, state: a.state } },
+        { label: "Move it to…", select: states.map(function (s) { return [s.id, s.name]; }), field: "state", kind: "card.move", body: { id: a.id, seq: a.seq } },
+        { label: "Assign it to…", select: members.map(function (m) { return [m.id, m.name]; }), field: "member", kind: "card.assign", body: { id: a.id, seq: a.seq } },
+        { label: "Comment", input: "Your comment on the card", kind: "card.comment", body: { id: a.id, seq: a.seq } }]; },
+    door: function (a) { return [{ label: "Probe every door now", key: "p", kind: "door.probe", body: { id: a.id } }]; },
+    drift: function (a) { return [
+      { label: "Ask " + a.machine + " to update its pin (build and flip a release from main)", kind: "seat.tell",
+        body: { machine: a.machine, text: "update this seat's pin: build a release from origin/main and flip to it (bin/engine/release.sh), then say in the room what it runs now" },
+        confirm: "Ask the arm holder on " + a.machine + " to update its pin? It is " + (a.behind == null ? "?" : a.behind) + " behind main." },
+      { label: "Send " + a.machine + " a line", input: "Your line to the arm holder on " + a.machine, kind: "seat.tell", body: { machine: a.machine } }]; },
+    panel: function (a) { return [{ label: "Open the " + a.panel + " panel", open: a.panel }]; }
+  };
+  var current = null;   // {row, panel, list}
+  function rowOf(pid, i) {
+    var p = state.glance && state.glance.panels[pid];
+    return p && p.rows ? { p: p, r: p.rows[i] } : null;
+  }
+  function openActions(pid, i) {
+    var hit = rowOf(pid, i); if (!hit || !hit.r || !hit.r.act) return;
+    var a = hit.r.act, list = ACTIONS[a.type](a, hit.r, hit.p);
+    current = { pid: pid, i: i, row: hit.r, list: list };
+    var html = '<div class="act-row ' + esc(hit.r.tone || "") + '"><div class="t">' + badge(hit.r.state) + esc(hit.r.text) + '</div><div class="m">' + esc(hit.r.meta) + "</div></div>" +
+      '<div class="acts">' + list.map(function (x, n) {
+        if (x.href) return '<a class="act" href="' + esc(x.href) + '" target="_blank" rel="noopener noreferrer"><kbd>' + (n + 1) + "</kbd>" + esc(x.label) + " ↗</a>";
+        return '<button type="button" class="act' + (x.merge ? " merge" : "") + '" data-n="' + n + '"' + (x.disabled ? " disabled" : "") + "><kbd>" + (x.key || n + 1) + "</kbd>" + esc(x.label) + "</button>";
+      }).join("") + "</div><div id='act-form'></div>" +
+      '<p class="note wrap">Every action goes through a door the house already has and leaves a Rune. Nothing is deleted from here.</p>';
+    openSheet(titleOf(a), html);
+  }
+  function titleOf(a) {
+    return { alarm: "An alarm", wake: "A wake", seat: "Seat · " + (a.seat || a.machine), errand: "Errand · " + a.id, cron: "Clock · " + a.machine + (a.job ? " · " + a.job : ""),
+      pr: "#" + a.number + " · " + a.repo, mail: "A mail thread", card: "Card · " + (a.seq || ""), door: "Door · " + a.id,
+      drift: "Drift · " + a.machine }[a.type] || "Actions";
+  }
+  function choose(n) {
+    var x = current && current.list[n]; if (!x || x.disabled) return;
+    var form = $("act-form");
+    if (x.open) { openPanel(x.open); return; }
+    if (x.show) { form.innerHTML = "<pre class='lines'>" + esc(x.show) + "</pre>"; return; }
+    if (x.room) { closeSheet(); location.hash = "#room"; setTimeout(function () { var box = $("say"); box.value = (box.value.replace(/\s*$/, "") + " @" + x.room + " ").replace(/^\s+/, ""); syncWakes(); box.focus(); }, 60); return; }
+    if (x.merge) return mergeForm(x.merge);
+    if (x.input) {
+      form.innerHTML = '<label class="sr" for="act-text">' + esc(x.input) + '</label><textarea id="act-text" rows="3" placeholder="' + esc(x.input) + '"></textarea>' +
+        '<div class="form-row"><button type="button" class="send" id="act-send">Send <kbd>Ctrl ↵</kbd></button><span class="note">' + esc(x.label) + "</span></div>";
+      var ta = $("act-text"); ta.focus();
+      var go = function () { var t = ta.value.trim(); if (!t && !x.optional) { ta.focus(); return; } fire(x, Object.assign({}, x.body, { text: t })); };
+      $("act-send").onclick = go;
+      ta.onkeydown = function (e) { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } };
+      return;
+    }
+    if (x.select) {
+      if (!x.select.length) { form.innerHTML = '<p class="reason">the board gave no choices for this</p>'; return; }
+      form.innerHTML = '<select id="act-sel">' + x.select.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + "</option>"; }).join("") +
+        '</select><div class="form-row"><button type="button" class="send" id="act-send">' + esc(x.label.replace("…", "")) + "</button></div>";
+      $("act-sel").focus();
+      $("act-send").onclick = function () { var b = Object.assign({}, x.body); b[x.field] = $("act-sel").value; fire(x, b); };
+      return;
+    }
+    if (x.confirm) {
+      form.innerHTML = '<p class="confirm">' + esc(x.confirm) + '</p><div class="form-row"><button type="button" class="send" id="act-yes">Yes, do it</button><button type="button" class="ghost" id="act-no">No</button></div>';
+      $("act-yes").focus(); $("act-yes").onclick = function () { fire(x, x.body); }; $("act-no").onclick = function () { form.innerHTML = ""; };
+      return;
+    }
+    fire(x, x.body);
+  }
+  function fire(x, body) {
+    var row = current && current.row;
+    if (x.hide) { state.hidden[x.hide] = Date.now(); redrawHidden(); }        // optimistic: the row leaves at once
+    if (!x.read) closeSheet();
+    toast("sending — " + x.label.toLowerCase() + "…", "");
+    return post("api/act", Object.assign({ kind: x.kind }, body)).then(function (res) {
+      if (res.ok && x.read) { openSheet(res.j.said || "Read", '<pre class="lines">' + esc((res.j.lines || []).join("\n")) + "</pre>"); toast(res.j.said, ""); return; }
+      if (res.ok) { toast(res.j.said || "done", "", res.j.undo); return; }
+      if (x.hide) { delete state.hidden[x.hide]; redrawHidden(); }       // the door refused: put it back
+      toast("Not done — " + (res.j.reason || "the hall refused"), res.j.state === "unconfigured" ? "amber" : "red");
+    }).catch(function (e) {
+      if (x.hide) { delete state.hidden[x.hide]; redrawHidden(); }
+      toast("Not done — " + e.message, "red");
+    });
+  }
+  function redrawHidden() { if (state.glance) drawGlance(); }
+
+  /* ── merge: one confirm that shows the gates and whose hand it is; anything but measured green and approved needs a second click ── */
+  function mergeForm(a) {
+    var form = $("act-form");
+    form.innerHTML = '<p class="note">asking whose hand a merge would be…</p>';
+    getJSON("api/merge-identity").then(function (id) {
+      var red = a.gate_tone === "red";
+      var why = Array.isArray(a.why) ? a.why : ["the gates were not read"];
+      var second = !isGreen(a);   // pending, unmeasured, red, unapproved or conflicting: the second, explicit click
+      var html = '<div class="merge-box ' + (red ? "red" : second ? "amber" : "") + '">' +
+        '<p><b>#' + esc(a.number) + "</b> " + esc(a.title) + "</p>" +
+        '<p class="note wrap">gates: ' + esc(a.gates || "unread") + " · review: " + esc(a.review || "?") + (a.draft ? " · draft" : "") +
+        (a.mergeable && a.mergeable !== "mergeable" ? " · " + esc(a.mergeable) : "") + " · head " + esc(String(a.head || "").slice(0, 9)) + "</p>";
+      if (!id.ok || a.draft) {
+        html += '<p class="reason">Refused: ' + esc(a.draft ? "a draft is not merged; mark it ready for review first" : id.why) + "</p></div>";
+        form.innerHTML = html; return;
+      }
+      html += '<div class="form-row"><label><input type="radio" name="how" value="merge" checked> merge commit</label><label><input type="radio" name="how" value="squash"> squash</label></div>' +
+        '<div class="form-row"><button type="button" class="send merge" id="merge-yes">' + (second ? "Merge… (not green and approved)" : "Merge as " + esc(id.login)) + "</button>" +
+        '<button type="button" class="ghost" id="merge-no">Not now</button></div>' +
+        (second ? '<div id="anyway" hidden><p class="reason">Not green and approved: ' + esc(why.join("; ")) + ". Merging now puts it on main without that proof.</p>" +
+          '<button type="button" class="send danger" id="merge-anyway">Merge anyway, as ' + esc(id.login) + "</button></div>" : "") + "</div>";
+      form.innerHTML = html;
+      $("merge-yes").focus();
+      $("merge-no").onclick = function () { form.innerHTML = ""; };
+      var how = function () { var c = form.querySelector('input[name="how"]:checked'); return c ? c.value : "merge"; };
+      var body = function (anyway) { return { repo: a.repo, number: a.number, head: a.head, method: how(), anyway: anyway }; };
+      $("merge-yes").onclick = function () { if (second) { $("anyway").hidden = false; $("merge-anyway").focus(); } else fire({ label: "Merge #" + a.number, kind: "pr.merge" }, body(false)); };
+      if (second) $("merge-anyway").onclick = function () { fire({ label: "Merge #" + a.number + " anyway", kind: "pr.merge" }, body(true)); };
+    }).catch(function (e) { form.innerHTML = '<p class="reason">' + esc(e.message) + "</p>"; });
+  }
+  function mergeGreen() {
+    var p = state.glance && state.glance.panels.prs; if (!p) return;
+    var green = (p.rows || []).filter(function (r) { return isGreen(r.act); });
+    getJSON("api/merge-identity").then(function (id) {
+      var html = '<p class="note wrap">Green gates and approved: ' + green.length + ". Each is merged as you, only if its head has not moved and its gate is still green.</p>" +
+        '<ul class="rows">' + green.map(function (r) { return '<li><span class="t">' + esc(r.text) + '</span><span class="m">' + esc(r.meta) + "</span></li>"; }).join("") + "</ul>";
+      if (!id.ok) html += '<p class="reason">Refused: ' + esc(id.why) + "</p>";
+      else html += '<div class="form-row"><button type="button" class="send merge" id="green-yes">Merge all ' + green.length + " as " + esc(id.login) + '</button><button type="button" class="ghost" id="green-no">Not now</button></div>';
+      openSheet("Merge all green", html);
+      if (id.ok) {
+        $("green-yes").onclick = function () {
+          current = null;
+          fire({ label: "Merge all green", kind: "pr.merge_green" }, { items: green.map(function (r) { return { repo: r.act.repo, number: r.act.number, head: r.act.head }; }) });
+        };
+        $("green-no").onclick = closeSheet;
+      }
+    });
+  }
+
+  /* ── the toast: what was sent, where, and an undo where the door has one ── */
+  var toastTimer = null;
+  function toast(text, tone, undo) {
+    var el = $("toast");
+    el.className = "toast show " + (tone || "");
+    el.innerHTML = '<span>' + esc(text) + "</span>" + (undo ? '<button type="button" id="toast-undo">Undo <kbd>u</kbd></button>' : "") +
+      '<button type="button" class="x" aria-label="Dismiss">✕</button>';
+    el.querySelector(".x").onclick = function () { el.className = "toast"; };
+    if (undo) $("toast-undo").onclick = function () { doUndo(undo); };
+    state.undo = undo || null;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = "toast"; state.undo = null; }, undo ? 9000 : 6000);
+  }
+  function doUndo(u) {
+    if (!u) return;
+    if (u.key) { delete state.hidden[u.key]; redrawHidden(); }
+    post("api/act", u).then(function (res) { toast(res.ok ? (res.j.said || "undone") : "Not undone — " + (res.j.reason || "refused"), res.ok ? "" : "red"); });
   }
 
   /* ── the room ── */
   function initials(name) { return String(name || "?").replace(/[^A-Za-zÀ-ÿœæøþð]/g, "").slice(0, 2) || "?"; }
-  function textHTML(t) {
-    return esc(t).replace(/@([\wæœøåöäþðáéíóúý-]+)/gi, '<span class="mention">@$1</span>');
-  }
+  function textHTML(t) { return esc(t).replace(/@([\wæœøåöäþðáéíóúý-]+)/gi, '<span class="mention">@$1</span>'); }
   function attribHTML(m) {
     var missing = [];
     if (!m.machine) missing.push("machine");
@@ -259,23 +497,23 @@
       '<div class="text">' + textHTML(m.text) + "</div></div></li>";
   }
   function loadRoom() {
-    getJSON("api/room").then(function (r) { state.room = r; drawRoom(); })
+    return getJSON("api/room").then(function (r) { state.room = r; drawRoom(); })
       .catch(function (e) { $("messages").innerHTML = '<li class="reason">' + esc(e.message) + "</li>"; });
   }
   function drawRoom() {
-    var r = state.room; if (!r) return;
+    var r = state.room; if (!r || state.route !== "room") return;
     if (r.state !== "live") {
       $("room-meta").textContent = r.state;
       $("messages").innerHTML = '<li class="reason">' + esc(r.reason) + "</li>";
       $("asks").innerHTML = "";
       return;
     }
-    $("room-meta").textContent = r.count + " lines · " + r.asks.length + " answered asks · " + r.open_asks + " unanswered";
+    $("room-meta").textContent = r.count + " lines · " + r.asks.length + " answered asks · " + r.open_asks + " unanswered" +
+      (r.room_road ? " · your line: " + (r.room_road === "file" ? "your own room file" : "the room's door") : " · no writer here");
     var list = $("messages"), atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     list.innerHTML = r.lines.slice(-120).map(msgHTML).join("");
     if (atBottom || !list.dataset.drawn) { list.scrollTop = list.scrollHeight; list.dataset.drawn = "1"; if (isPhone()) window.scrollTo(0, document.body.scrollHeight); }
-    $("asks").innerHTML = r.asks.length ? r.asks.map(askHTML).join("")
-      : '<p class="quiet">no ask has been answered in this room yet</p>';
+    $("asks").innerHTML = r.asks.length ? r.asks.map(askHTML).join("") : '<p class="quiet">no ask has been answered in this room yet</p>';
     drawChips();
   }
   function askHTML(a) {
@@ -283,19 +521,18 @@
       return '<div class="answer"><span class="verdict">' + esc(x.verdict || "answer") + " · " + esc(x.from) + "</span>" +
         "<div>" + textHTML(x.text) + '</div><div class="note">' + esc(ago(x.ts)) + "</div></div>";
     }).join("");
-    var verdict = a.answers.length > 1
-      ? (a.differ ? '<span class="differ">they differ</span>' : '<span class="differ">same word, read each</span>')
-      : "";
+    var verdict = a.answers.length > 1 ? (a.differ ? '<span class="differ">they differ</span>' : '<span class="differ">same word, read each</span>') : "";
     return '<article class="ask"><div class="ask-q">' + attribHTML(a) + textHTML(a.text) + verdict + "</div>" +
       '<div class="answers">' + cols + "</div>" +
-      '<div class="ask-foot">' + a.answers.length + " answer" + (a.answers.length === 1 ? "" : "s") +
-      " · shown side by side, never merged; the hall picks no winner</div></article>";
+      '<div class="ask-foot">' + a.answers.length + " answer" + (a.answers.length === 1 ? "" : "s") + " · shown side by side, never merged; the hall picks no winner</div></article>";
   }
   function threadHTML(id) {
     var r = state.room; if (!r) return "";
     var line = r.lines.filter(function (l) { return l.id === id; })[0];
     if (!line) return '<p class="quiet">the line has left the window</p>';
-    var html = '<ol class="messages">' + msgHTML(line) + "</ol>";
+    var html = '<ol class="messages">' + msgHTML(line) + "</ol>" +
+      '<div class="acts"><button type="button" class="act" id="reply-btn"><kbd>r</kbd>Reply to this line</button>' +
+      '<button type="button" class="act" id="mention-btn"><kbd>2</kbd>Mention ' + esc(line.from) + " in a new line</button></div>";
     var key = line.ask_id || line.answers;
     if (key) {
       var related = r.lines.filter(function (l) { return l.id !== id && (l.ask_id === key || l.answers === key); });
@@ -306,10 +543,22 @@
     html += '<p class="note">line id ' + esc(line.id) + (line.reply_to ? " · replies to " + esc(line.reply_to) : "") + "</p>";
     return html;
   }
+  function openThread(id) {
+    openSheet("The thread", threadHTML(id));
+    var line = (state.room.lines || []).filter(function (l) { return l.id === id; })[0]; if (!line) return;
+    $("reply-btn").onclick = function () { setReply(line); closeSheet(); $("say").focus(); };
+    $("mention-btn").onclick = function () { closeSheet(); var box = $("say"); box.value = (box.value + " @" + line.from + " ").replace(/^\s+/, ""); syncWakes(); box.focus(); };
+  }
+  function setReply(line) {
+    state.replyTo = line ? line.id : null;
+    $("reply-chip").hidden = !line;
+    $("reply-chip").innerHTML = line ? 'replying to <b>' + esc(line.from) + "</b>: " + esc(String(line.text).slice(0, 80)) + ' <button type="button" id="reply-x" aria-label="Stop replying">✕</button>' : "";
+    if (line) $("reply-x").onclick = function () { setReply(null); };
+  }
   function seatState(name) {
     var f = state.glance && state.glance.panels.fleet, hit = "";
     if (f && f.rows) f.rows.forEach(function (r) {
-      var m = String(r.text).split(" — ")[1]; if (m && m.toLowerCase() === String(name).toLowerCase()) hit = r.state || "";
+      var a = r.act || {}; if ([a.seat, a.machine].some(function (x) { return x && x.toLowerCase() === String(name).toLowerCase(); })) hit = r.state || "";
     });
     return hit;
   }
@@ -317,9 +566,7 @@
     var names = {};
     if (state.room && state.room.speakers) state.room.speakers.forEach(function (s) { names[s.toLowerCase()] = s; });
     var f = state.glance && state.glance.panels.fleet;
-    if (f && f.rows) f.rows.forEach(function (r) {
-      var m = String(r.text).split(" — ")[1]; if (m && m !== "unnamed") names[m.toLowerCase()] = m;
-    });
+    if (f && f.rows) f.rows.forEach(function (r) { var a = r.act || {}; var m = a.seat || a.machine; if (m && m !== "unnamed") names[m.toLowerCase()] = m; });
     delete names["lock-owner"]; delete names["review-watch"];
     return Object.keys(names).sort().map(function (k) { return names[k]; });
   }
@@ -334,9 +581,7 @@
   }
   function syncWakes() {
     var text = $("say").value, found = [];
-    (text.match(/@([\wæœøåöäþðáéíóúý-]+)/gi) || []).forEach(function (m) {
-      var n = m.slice(1); if (found.indexOf(n) < 0) found.push(n);
-    });
+    (text.match(/@([\wæœøåöäþðáéíóúý-]+)/gi) || []).forEach(function (m) { var n = m.slice(1); if (found.indexOf(n) < 0) found.push(n); });
     state.wakes = found; drawChips(); store.set("draft", text);
     var busy = found.filter(function (n) { var st = seatState(n); return st === "working" || st === "asked-to-stop"; });
     var gone = found.filter(function (n) { var st = seatState(n); return st === "silent" || st === "asleep"; });
@@ -354,25 +599,23 @@
     $("messages").hidden = mode !== "lines";
     $("asks").hidden = mode !== "asks";
   }
-  function send(ev) {
-    ev.preventDefault();
-    var text = $("say").value.trim(); if (!text) return;
+  function send(ev, ask) {
+    if (ev) ev.preventDefault();
+    var text = $("say").value.trim(); if (!text) { $("say").focus(); return; }
     var note = $("compose-note");
-    note.className = "compose-note"; note.textContent = "handing your line to the room…";
-    fetch("api/room/say", {
-      method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-Valaskjalf": "1" },
-      body: JSON.stringify({ text: text, mentions: state.wakes })
-    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
-      .then(function (res) {
-        if (res.ok) {
-          note.textContent = "sent" + (state.wakes.length ? " · wakes " + state.wakes.map(function (w) { return "@" + w; }).join(", ") : "");
-          $("say").value = ""; store.set("draft", ""); syncWakes(); loadRoom();
-        } else {
-          note.className = "compose-note " + (res.j.state || "down");
-          note.textContent = (res.j.state === "unconfigured" ? "Not sent — the room has no writer here. Needs " : "Not sent — ") + (res.j.reason || "the hall refused");
-        }
-      }).catch(function (e) { note.className = "compose-note down"; note.textContent = "Not sent — " + e.message; });
+    var mentions = state.wakes.slice();
+    if (ask) seats().forEach(function (s) { if (mentions.indexOf(s) < 0 && seatState(s)) mentions.push(s); });
+    note.className = "compose-note"; note.textContent = ask ? "asking the council…" : "handing your line to the room…";
+    post("api/room/say", { text: text, mentions: mentions, reply_to: state.replyTo, ask: !!ask }).then(function (res) {
+      if (res.ok) {
+        note.textContent = res.j.said || "sent";
+        toast(res.j.said || "your line is in the room", "");
+        $("say").value = ""; store.set("draft", ""); setReply(null); syncWakes(); loadRoom();
+      } else {
+        note.className = "compose-note " + (res.j.state || "down");
+        note.textContent = (res.j.state === "unconfigured" ? "Not sent — the room has no writer here. Needs " : "Not sent — ") + (res.j.reason || "the hall refused");
+      }
+    }).catch(function (e) { note.className = "compose-note down"; note.textContent = "Not sent — " + e.message; });
   }
 
   /* ── the keyboard on a phone: keep the composer above it ── */
@@ -384,16 +627,59 @@
     var c = $("composer"); if (c) root.style.setProperty("--composer-h", c.offsetHeight + "px");
   }
 
-  /* ── refresh ── */
+  /* ── live: the stream first, the poll only while it is shut ── */
   function loadGlance() {
     return getJSON("api/glance").then(function (g) { state.glance = g; drawGlance(); if (state.route === "room") drawChips(); })
       .catch(function (e) { $("top-meta").textContent = "the hall did not answer: " + e.message; });
   }
+  var es = null;
+  function connect() {
+    if (!window.EventSource) { state.road = "poll"; return; }
+    es = new EventSource("api/stream?topics=glance,room");
+    es.addEventListener("open", function () { state.road = "stream"; drawMeta(); });
+    es.addEventListener("error", function () { state.road = "poll"; drawMeta(); });   // the browser retries on its own
+    es.addEventListener("glance", function (e) { state.road = "stream"; state.glance = JSON.parse(e.data); drawGlance(); if (state.route === "room") drawChips(); });
+    es.addEventListener("panel", function (e) { patchPanel(JSON.parse(e.data)); });
+    es.addEventListener("measured", function (e) {
+      var m = JSON.parse(e.data), p = state.glance && state.glance.panels[m.id]; if (!p) return;
+      p.measured_at = m.measured_at; p.state = m.state;
+      document.querySelectorAll("#panel-" + m.id + " .chip").forEach(function (c) { c.setAttribute("data-age", m.measured_at || ""); c.setAttribute("data-st", m.state); });
+    });
+    es.addEventListener("sentence", function (e) {
+      var s = JSON.parse(e.data); if (!state.glance) return;
+      state.glance.sentence = s.sentence; state.glance.council = s.council; drawSentence(s.sentence); drawPeek(s.council); drawCounts();
+    });
+    es.addEventListener("room", function (e) { state.room = JSON.parse(e.data); drawRoom(); });
+  }
+
+  /* ── keys ── */
+  var gPending = 0;
+  function focusRow(step) {
+    var rows = [].slice.call(document.querySelectorAll(".view:not([hidden]) li.can, #sheet:not([hidden]) li.can"));
+    if (!rows.length) return;
+    var at = rows.indexOf(document.activeElement);
+    var next = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + step))];
+    next.focus(); next.scrollIntoView({ block: "nearest" });
+  }
+  function rowKey(kind) {
+    var li = document.activeElement && document.activeElement.closest && document.activeElement.closest("li.can"); if (!li) return false;
+    var hit = rowOf(li.getAttribute("data-p"), +li.getAttribute("data-i")); if (!hit) return false;
+    var a = hit.r.act, list = ACTIONS[a.type](a, hit.r, hit.p);
+    var x = list.filter(function (y) { return y.key === kind; })[0]; if (!x) return false;
+    current = { pid: li.getAttribute("data-p"), i: +li.getAttribute("data-i"), row: hit.r, list: list };
+    if (x.merge) { openActions(current.pid, current.i); choose(list.indexOf(x)); } else fire(x, x.body);
+    return true;
+  }
+  function helpSheet() {
+    openSheet("The keys", '<ul class="keys">' + [["j / k", "next / previous row"], ["Enter", "open the row's actions"], ["1–9", "choose an action in the sheet"],
+      ["a", "acknowledge the alarm in focus"], ["s", "silence it for an hour"], ["m", "merge the PR in focus (asks first)"], ["x", "tick the card in focus"], ["u", "undo the last act, while its toast shows"],
+      ["g g · g r · g a · g b · g m · g c · g w · g d", "glance · room · alarms · board · mail · crons · work · doors"], ["/", "speak in the council"], ["Ctrl B", "narrow the rail"], ["Esc", "close"]]
+      .map(function (k) { return "<li><kbd>" + esc(k[0]) + "</kbd> " + esc(k[1]) + "</li>"; }).join("") + "</ul>");
+  }
 
   /* ── wiring ── */
   drawRail();
-  var saved = store.get("rail");
-  setRail(saved === "icons" ? "icons" : "full");
+  setRail(store.get("rail") === "icons" ? "icons" : "full");
   $("rail-collapse").addEventListener("click", toggleRail);
   $("menu-btn").addEventListener("click", function () { drawer(true); });
   $("rail-close").addEventListener("click", function () { drawer(false); });
@@ -402,28 +688,55 @@
   $("sheet-scrim").addEventListener("click", closeSheet);
   $("mode-lines").addEventListener("click", function () { setMode("lines"); });
   $("mode-asks").addEventListener("click", function () { setMode("asks"); });
-  $("composer").addEventListener("submit", send);
+  $("composer").addEventListener("submit", function (e) { send(e, false); });
+  $("ask-btn").addEventListener("click", function () { send(null, true); });
   $("say").addEventListener("input", syncWakes);
-  $("say").addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e);
-  });
+  $("say").addEventListener("keydown", function (e) { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e, false); });
   $("say").addEventListener("focus", function () { setTimeout(fitKeyboard, 250); });
+  $("help-btn").addEventListener("click", helpSheet);
   document.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target : e.target.parentNode;
+    var green = t.closest("[data-green]"); if (green) { mergeGreen(); return; }
     var more = t.closest("[data-panel]"); if (more) { openPanel(more.getAttribute("data-panel")); return; }
+    var act = t.closest("button.act[data-n]"); if (act) { choose(+act.getAttribute("data-n")); return; }
+    var row = t.closest("li.can"); if (row) { openActions(row.getAttribute("data-p"), +row.getAttribute("data-i")); return; }
     var jump = t.closest("[data-jump]");
-    if (jump) { e.preventDefault(); var p = $("panel-" + jump.getAttribute("data-jump")); if (location.hash !== "#glance" && location.hash) location.hash = "#glance"; if (p) p.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+    if (jump) {
+      e.preventDefault(); var id = jump.getAttribute("data-jump");
+      var sec = SECTIONS.filter(function (s) { return (s.panels || []).indexOf(id) >= 0; })[0];
+      if (GLANCE.indexOf(id) < 0 && sec) { location.hash = "#" + sec.route; return; }
+      if (location.hash && location.hash !== "#glance") location.hash = "#glance";
+      setTimeout(function () { var p = $("panel-" + id); if (p) { p.scrollIntoView({ behavior: "smooth", block: "center" }); p.classList.add("flash"); setTimeout(function () { p.classList.remove("flash"); }, 900); var r = p.querySelector("li.can"); if (r) r.focus({ preventScroll: true }); } }, 30);
+      return;
+    }
     var mention = t.closest("[data-mention]");
     if (mention) { var box = $("say"); box.value = (box.value.replace(/\s*$/, "") + " @" + mention.getAttribute("data-mention") + " ").replace(/^\s+/, ""); syncWakes(); box.focus(); return; }
     var un = t.closest("[data-unwake]");
     if (un) { var n = un.getAttribute("data-unwake"); $("say").value = $("say").value.replace(new RegExp("@" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g"), n); syncWakes(); return; }
     var msg = t.closest(".msg");
-    if (msg && msg.getAttribute("data-id")) { if (!state.room) return; openSheet("The thread", threadHTML(msg.getAttribute("data-id"))); }
+    if (msg && msg.getAttribute("data-id") && state.room && t.closest("#messages, #sheet-body") ) { openThread(msg.getAttribute("data-id")); return; }
+    if (msg && msg.closest("#council-peek")) { location.hash = "#room"; }
   });
   document.addEventListener("keydown", function (e) {
-    if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) { e.preventDefault(); if (isPhone()) drawer(!shell.classList.contains("drawer-open")); else toggleRail(); }
-    if (e.key === "Escape") { if (!$("sheet").hidden) closeSheet(); else if (shell.classList.contains("drawer-open")) drawer(false); }
-    if (e.key === "Enter" && e.target.classList && e.target.classList.contains("msg")) e.target.click();
+    var typing = /^(TEXTAREA|INPUT|SELECT)$/.test((e.target && e.target.tagName) || "");
+    if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) { e.preventDefault(); if (isPhone()) drawer(!shell.classList.contains("drawer-open")); else toggleRail(); return; }
+    if (e.key === "Escape") { if (!$("sheet").hidden) closeSheet(); else if (shell.classList.contains("drawer-open")) drawer(false); return; }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "Enter" && e.target.classList && (e.target.classList.contains("msg") || e.target.classList.contains("can"))) { e.preventDefault(); e.target.click(); return; }
+    if (!$("sheet").hidden && /^[1-9]$/.test(e.key) && current) { var b = $("sheet-body").querySelector('button.act[data-n="' + (+e.key - 1) + '"]'); if (b) { e.preventDefault(); b.click(); return; } }
+    if (gPending && Date.now() - gPending < 1200) {
+      gPending = 0;
+      var sec = SECTIONS.filter(function (s) { return s.key === e.key; })[0];
+      if (sec) { e.preventDefault(); location.hash = "#" + sec.route; }
+      return;
+    }
+    if (e.key === "g") { gPending = Date.now(); return; }
+    if (e.key === "j") { e.preventDefault(); focusRow(1); return; }
+    if (e.key === "k") { e.preventDefault(); focusRow(-1); return; }
+    if (e.key === "?") { e.preventDefault(); helpSheet(); return; }
+    if (e.key === "/") { e.preventDefault(); location.hash = "#room"; setTimeout(function () { $("say").focus(); }, 50); return; }
+    if (e.key === "u" && state.undo) { e.preventDefault(); doUndo(state.undo); state.undo = null; return; }
+    if (/^[asmxp]$/.test(e.key) && rowKey(e.key)) e.preventDefault();
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", fitKeyboard);
@@ -431,10 +744,12 @@
   }
   window.addEventListener("resize", fitKeyboard);
   window.addEventListener("hashchange", route);
-  var draft = store.get("draft"); if (draft) { $("say").value = draft; }
+  var draft = store.get("draft"); if (draft) $("say").value = draft;
   route();
   loadGlance().then(function () { syncWakes(); fitKeyboard(); });
-  setInterval(loadGlance, 15000);
-  setInterval(function () { if (state.route === "room") loadRoom(); }, 20000);
-  window.valaskjalf = { fitKeyboard: fitKeyboard, state: state };
+  connect();
+  setInterval(function () { if (state.road !== "stream") loadGlance(); }, 15000);          // the fallback, only while the stream is shut
+  setInterval(function () { if (state.road !== "stream" && state.route === "room") loadRoom(); }, 20000);
+  setInterval(tickAges, 1000);
+  window.valaskjalf = { fitKeyboard: fitKeyboard, state: state, openActions: openActions };
 })();

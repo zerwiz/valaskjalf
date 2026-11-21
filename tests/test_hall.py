@@ -90,10 +90,10 @@ class States(Clean):
 
     def test_unconfigured_names_the_value(self):
         board = doors.Board("")
-        board.refresh("refusals")
-        v = board.view("refusals")
+        board.refresh("prs")
+        v = board.view("prs")
         self.assertEqual(v["state"], "unconfigured")
-        self.assertTrue(v["reason"].startswith("VALASKJALF_DOOR_REFUSALS"))
+        self.assertTrue(v["reason"].startswith("VALASKJALF_GITHUB_REPOS"))
         self.assertIsNone(v["number"])
 
     def test_missing_home_is_unconfigured(self):
@@ -172,16 +172,16 @@ class Readers(Clean):
             return {"id": pid, "title": doors.PANELS[pid]["title"], "depth": doors.PANELS[pid]["depth"],
                     "state": state, "number": number, "rows": list(rows)}
         views = {"fleet": v("fleet", "down"), "now": v("now", "live", 0), "workers": v("workers", "live", 0),
-                 "drift": v("drift", "live", 0), "refusals": v("refusals", "unconfigured"),
-                 "unwired": v("unwired", "unconfigured")}
+                 "drift": v("drift", "live", 0), "mail": v("mail", "unconfigured"),
+                 "prs": v("prs", "unconfigured")}
         s = doors.morning_sentence(views, "Ada", 8)
         self.assertEqual(s["greeting"], "Good morning, Ada.")
         self.assertIn("cannot see 1 panel live: the fleet (down)", s["clauses"][0]["text"])
         self.assertIn("not wired yet", s["clauses"][1]["text"])
         self.assertEqual(len(s["clauses"]), 2, "zero clauses are dropped, not softened")
         views["fleet"] = v("fleet", "live", 2)
-        views["refusals"]["state"] = views["unwired"]["state"] = "live"
-        views["refusals"]["number"] = views["unwired"]["number"] = 0
+        views["mail"]["state"] = views["prs"]["state"] = "live"
+        views["mail"]["number"] = views["prs"]["number"] = 0
         views["fleet"]["rows"] = []
         s = doors.morning_sentence(views, "", 20)
         self.assertEqual(s["greeting"], "Good evening.")
@@ -345,6 +345,375 @@ class SeatStates(Clean):
     def test_clock_is_not_an_address(self):
         self.assertEqual(doors.redact("done at 13:51 CET"), "done at 13:51 CET")
         self.assertNotIn("8080", doors.redact("host-a:8080 and 192.0.2.11:22"))
+
+
+class Live(Clean):
+    """The stream, the acts, and the laws that hold over both (plan 334 · the 2026-11-21 errand)."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.home, "hodd", "memory"))
+        self.runes = os.path.join(self.home, "hodd", "memory", "runes_audit.md")
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(self.runes, "w") as fh:
+            fh.write("# runes\n")
+            fh.write(json.dumps({"timestamp": now, "actor": "garmr", "event": "notify",
+                                 "message": "[garmr/HIGH] a listener on 192.0.2.19:8080 at /" "home/someone/x"}) + "\n")
+        os.environ["VALASKJALF_OPERATOR"] = "ada"
+
+    def serve(self, start=True):
+        os.environ["VALASKJALF_WATCH_SECONDS"] = "0.2"
+        server.HALL = server.Hall(doors.Board(""), start=start)
+        srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_stream_sends_a_change_within_two_seconds(self):
+        port = self.serve()
+        time.sleep(1.5)                                  # the first readings land
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("GET", "/api/stream?topics=glance", headers={"Remote-User": "ada"})
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertTrue(r.getheader("Content-Type").startswith("text/event-stream"))
+        self.assertEqual(r.getheader("X-Accel-Buffering"), "no")
+        self.assertIsNone(r.getheader("Content-Length"), "a stream that names its length is buffered by a proxy")
+        got: list = []
+
+        def read():
+            while True:
+                line = r.fp.readline()
+                if not line:
+                    return
+                got.append(line.decode())
+        threading.Thread(target=read, daemon=True).start()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(x.startswith("event: glance") for x in got):
+            time.sleep(0.05)
+        self.assertTrue(any(x.startswith("event: glance") for x in got), "the stream opens with the whole glance")
+        mark = len(got)
+        wrote = time.time()
+        with open(os.path.join(self.home, "state", ".wake-queue"), "a") as fh:
+            fh.write("2026-01-01T10:00:00Z notify calendar HIGH in 1 min: a meeting\n")
+        hit = None
+        while time.time() - wrote < 2.0 and hit is None:
+            for i, x in enumerate(got[mark:]):
+                if x.startswith("event: panel") and '"id": "now"' in (got[mark + i + 1] if mark + i + 1 < len(got) else "") \
+                        or x.startswith("data:") and '"id":"now"' in x and "calendar" in x:
+                    hit = time.time() - wrote
+                    break
+            time.sleep(0.05)
+        self.assertIsNotNone(hit, "the Now panel was pushed within 2 s of the wake queue's write")
+        body = "".join(got)
+        for leak in ("192.0.2.19", ":8080", "/" "home/someone"):
+            self.assertNotIn(leak, body, "redaction holds on the stream")
+        c.close()
+
+    def test_gate_holds_over_stream_and_acts(self):
+        port = self.serve(start=False)
+        for path, method in (("/api/stream", "GET"), ("/api/act", "POST"), ("/api/merge-identity", "GET")):
+            for who in (None, "stranger", "ada2"):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                h = {"X-Valaskjalf": "1", "Content-Type": "application/json"}
+                if who:
+                    h["Remote-User"] = who
+                c.request(method, path, body='{"kind":"alarm.ack","key":"aaaaaaaaaaaa"}' if method == "POST" else None,
+                          headers=h)
+                self.assertEqual(c.getresponse().status, 403, f"{path} refuses {who}")
+                c.close()
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("POST", "/api/act", body='{"kind":"alarm.ack","key":"aaaaaaaaaaaa"}', headers={"Remote-User": "ada"})
+        self.assertEqual(c.getresponse().status, 403, "an act needs the page's own header")
+
+    def test_ack_is_a_rune_and_hides_the_alarm(self):
+        import wires
+        now = wires.read_now()
+        self.assertEqual(now["number"], 1)
+        key = now["rows"][0]["act"]["key"]
+        for leak in ("192.0.2.19", ":8080", "/" "home/someone"):
+            self.assertNotIn(leak, json.dumps(now))
+        with open(self.runes, "a") as fh:
+            fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "actor": "valaskjalf",
+                                 "event": "hall.ack", "message": f"key={key} acknowledged"}) + "\n")
+        self.assertEqual(wires.read_now()["number"], 0, "an acknowledged alarm leaves Now")
+        with open(self.runes, "a") as fh:
+            fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "actor": "valaskjalf",
+                                 "event": "hall.unack", "message": f"key={key} undone"}) + "\n")
+        self.assertEqual(wires.read_now()["number"], 1, "the undo is one more Rune, and it rings again")
+
+    def test_every_act_writes_a_rune(self):
+        """Table-driven over every kind in acts.ACTS: each act that hands, changes or merges something writes exactly
+        one Rune and answers 200; each read writes none. A kind added to ACTS without a row here fails this test."""
+        import acts
+        here, cid, sid, mid = acts.here(), "c0ffee00-0001", "5a7e0000-0001", "be0be000-0001"
+        for shelf, name in (("eindri-reports", "e1.md"), ("eindri-questions", "e1.md")):
+            os.makedirs(os.path.join(self.home, "state", shelf), exist_ok=True)
+            with open(os.path.join(self.home, "state", shelf, name), "w") as fh:
+                fh.write("a line\n")
+        os.environ.update(VALASKJALF_MERGE_LOGIN="ada", VALASKJALF_KEEPER_MACHINE=here)
+
+        class Plane:
+            def place(self):
+                return {"identifier": "GIM", "name": "his place"}
+
+            def path(self, pl, card=None):
+                return "/cards/" + (card + "/" if card else "")
+
+            def call(self, method, path, body=None):
+                return {"sequence_id": 9}
+
+            def states(self, pl):
+                return [{"id": sid, "group": "completed", "name": "Done"}]
+
+            def members(self, pl):
+                return [{"id": mid, "name": "Bo"}]
+
+        def run(argv, timeout=60, stdin=None):
+            if argv[:3] == ["gh", "api", "user"]:
+                return "ada\n"
+            if argv[:3] == ["herdr", "agent", "read"]:
+                return json.dumps({"result": {"text": "a pane line"}})
+            return ""
+        carved = []
+        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "_plane", "machines", "_pr_now")}
+        saved_col = doors.COLLECTOR.result if hasattr(doors.COLLECTOR, "result") else None
+        self.addCleanup(lambda: ([setattr(acts, k, v) for k, v in saved.items()],
+                                 setattr(doors.COLLECTOR, "result", saved_col)))
+        acts.rune = lambda kind, msg: carved.append((kind, msg)) or True
+        acts.run = run
+        acts.door = lambda *parts: "bin/" + "/".join(parts)
+        acts._plane = lambda: (Plane(), Plane().place())
+        acts.machines = lambda: {here}
+        acts._pr_now = lambda repo, n: {"state": "OPEN", "headRefOid": "a" * 40, "title": "t", "isDraft": False,
+                                        "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
+                                        "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        doors.COLLECTOR.result = {"seats": [{"machine": here, "doc": {"cron": {"tail": ["ran"]}}}]}
+        pr = {"repo": "example/gimle", "number": 7, "head": "a" * 40}
+        table = {
+            "alarm.ack": {"key": "abcdefabcdef", "text": "x"},
+            "alarm.silence": {"key": "abcdefabcdef", "hours": "24"},
+            "alarm.unack": {"key": "abcdefabcdef"},
+            "card.make": {"title": "a card", "source": "an alarm"},
+            "card.tick": {"id": cid, "seq": 1, "state": sid},
+            "card.move": {"id": cid, "seq": 1, "state": sid},
+            "card.assign": {"id": cid, "seq": 1, "member": mid},
+            "card.comment": {"id": cid, "seq": 1, "text": "a comment"},
+            "seat.read": {"machine": here, "pane": "w1:p1"},
+            "seat.tell": {"machine": here, "text": "a line"},
+            "seat.stop": {"machine": here},
+            "errand.report": {"id": "e1"},
+            "errand.question": {"id": "e1"},
+            "errand.steer": {"id": "e1", "machine": here, "text": "a line"},
+            "errand.answer": {"id": "e1", "machine": here, "text": "yes"},
+            "errand.close": {"id": "e1", "machine": here, "terminal": "done"},
+            "cron.tail": {"machine": here},
+            "cron.run": {"machine": here, "job": "nornir-job-observer.sh"},
+            "pr.merge": dict(pr),
+            "pr.merge_green": {"items": [dict(pr)]},
+            "pr.judge": {"repo": "example/gimle", "number": 7},
+            "mail.draft": {"thread": "abcd1234", "subject": "s"},
+            "door.probe": {"id": "board"},
+        }
+        self.assertEqual(set(table), set(acts.ACTS), "every act in the table, and nothing the table does not know")
+        for kind, body in table.items():
+            with self.subTest(kind=kind):
+                carved.clear()
+                code, out = acts.act(kind, dict(body), lambda *a: None)
+                self.assertEqual(code, 200, f"{kind}: {out}")
+                if kind in acts.READS:
+                    self.assertEqual(carved, [], f"{kind} is a read: no Rune")
+                else:
+                    self.assertEqual(len(carved), 1, f"{kind} writes exactly one Rune ({carved})")
+        self.assertEqual(acts.act("alarm.ack", {"key": "../../etc"}, lambda *a: None)[0], 400, "a key not in its shape")
+        self.assertEqual(acts.act("rm.rf", {}, lambda *a: None)[0], 404, "no action that is not in the table")
+
+    def test_errand_close_is_the_errands_terminal_act(self):
+        """Close goes through eindri-acclaim.sh --terminal, the errand's own terminal door — never seats.sh close,
+        which closes a pane by its pane id."""
+        import acts
+        ran, handed = [], []
+        root = os.path.join(self.tmp, "ymir")
+        os.makedirs(os.path.join(root, "bin", "agents"))
+        open(os.path.join(root, "bin", "agents", "eindri-acclaim.sh"), "w").close()
+        os.environ["GIMLE_YMIR_ROOT"] = root
+        saved = (acts.run, acts.rune, acts.machines, acts.arm_send)
+        self.addCleanup(lambda: (setattr(acts, "run", saved[0]), setattr(acts, "rune", saved[1]),
+                                 setattr(acts, "machines", saved[2]), setattr(acts, "arm_send", saved[3])))
+        acts.run = lambda argv, timeout=60, stdin=None: ran.append(argv) or ""
+        acts.rune = lambda *a: True
+        acts.machines = lambda: {acts.here(), "host-b"}
+        acts.arm_send = lambda m, line: handed.append((m, line)) or "handed"
+        code, out = acts.act("errand.close", {"id": "fix-1", "machine": acts.here(), "terminal": "failed",
+                                              "text": "stuck"}, lambda *a: None)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(os.path.basename(ran[-1][1]), "eindri-acclaim.sh")
+        self.assertEqual(ran[-1][2:], ["fix-1", "--terminal", "failed", "--line", "stuck"])
+        code, out = acts.act("errand.close", {"id": "fix-2", "machine": "host-b"}, lambda *a: None)
+        self.assertEqual(code, 200, out)
+        self.assertIn("eindri-acclaim.sh fix-2 --terminal done", handed[-1][1])
+        self.assertNotIn("seats.sh", handed[-1][1])
+
+    def test_merge_only_as_him_and_red_needs_anyway(self):
+        import acts
+        carved, ran = [], []
+        saved = (acts.rune, acts.gh_login, acts._pr_now, acts.run)
+        self.addCleanup(lambda: (setattr(acts, "rune", saved[0]), setattr(acts, "gh_login", saved[1]),
+                                 setattr(acts, "_pr_now", saved[2]), setattr(acts, "run", saved[3])))
+        acts.rune = lambda kind, msg: carved.append((kind, msg)) or True
+        acts.run = lambda argv, timeout=60, stdin=None: ran.append(argv) or ""
+        head = "a" * 40
+        pr = {"state": "OPEN", "headRefOid": head, "title": "t", "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
+              "statusCheckRollup": [{"conclusion": "SUCCESS"}, {"conclusion": "FAILURE"}]}
+        acts._pr_now = lambda repo, n: pr
+        body = {"repo": "example/gimle", "number": 7, "head": head}
+        code, out = acts.act("pr.merge", dict(body), lambda *a: None)
+        self.assertEqual((code, out["state"]), (403, "refused"))
+        self.assertIn("VALASKJALF_MERGE_LOGIN", out["reason"])
+        os.environ["VALASKJALF_MERGE_LOGIN"] = "ada"
+        acts.gh_login = lambda fresh=False: "someone-else"
+        code, out = acts.act("pr.merge", dict(body), lambda *a: None)
+        self.assertEqual(code, 403)
+        self.assertIn("someone-else", out["reason"], "the refusal names whose login it found")
+        self.assertEqual(ran, [], "nothing ran under another hand")
+        acts.gh_login = lambda fresh=False: "Ada"
+        code, out = acts.act("pr.merge", dict(body), lambda *a: None)
+        self.assertEqual((code, out["state"]), (409, "needs-anyway"), "a red gate needs the second click")
+        code, out = acts.act("pr.merge", dict(body, anyway=True, method="squash"), lambda *a: None)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(ran[-1][:6], ["gh", "pr", "merge", "7", "-R", "example/gimle"])
+        self.assertIn("--squash", ran[-1])
+        self.assertEqual(ran[-1][-2:], ["--match-head-commit", head])
+        self.assertEqual(carved[-1][0], "merge")
+        self.assertIn(head, carved[-1][1], "the Rune names the head sha")
+        code, out = acts.act("pr.merge", dict(body, head="b" * 40), lambda *a: None)
+        self.assertEqual(code, 409, "a PR that moved under the click is not merged")
+        pr["statusCheckRollup"] = [{"conclusion": "SUCCESS"}]
+        code, out = acts.act("pr.merge_green", {"items": [dict(body), {"repo": "x/y", "number": "8"}]}, lambda *a: None)
+        self.assertEqual(code, 200)
+        self.assertIn("#7", out["said"])
+
+    def test_only_measured_green_and_approved_merges_on_one_click(self):
+        """His law (2026-11-21): green and approved merges on one click; pending, unmeasured, red, unapproved or
+        conflicting needs the second, explicit click; merge-all-green re-checks every PR on the server."""
+        import acts
+        ran = []
+        saved = (acts.rune, acts.gh_login, acts._pr_now, acts.run)
+        self.addCleanup(lambda: (setattr(acts, "rune", saved[0]), setattr(acts, "gh_login", saved[1]),
+                                 setattr(acts, "_pr_now", saved[2]), setattr(acts, "run", saved[3])))
+        acts.rune = lambda kind, msg: True
+        acts.run = lambda argv, timeout=60, stdin=None: ran.append(argv) or ""
+        acts.gh_login = lambda fresh=False: "ada"
+        os.environ["VALASKJALF_MERGE_LOGIN"] = "ada"
+        head = "a" * 40
+        green = {"state": "OPEN", "headRefOid": head, "title": "t", "reviewDecision": "APPROVED",
+                 "mergeable": "MERGEABLE", "isDraft": False, "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        cases = {
+            "pending": dict(green, statusCheckRollup=[{"conclusion": "SUCCESS"}, {"status": "IN_PROGRESS"}]),
+            "no gates": dict(green, statusCheckRollup=[]),
+            "red": dict(green, statusCheckRollup=[{"conclusion": "FAILURE"}]),
+            "unapproved": dict(green, reviewDecision="REVIEW_REQUIRED"),
+            "no review": dict(green, reviewDecision=""),
+            "conflicting": dict(green, mergeable="CONFLICTING"),
+        }
+        prs = dict(cases, green=green, draft=dict(green, isDraft=True))
+        numbers = {name: i + 1 for i, name in enumerate(prs)}
+        acts._pr_now = lambda repo, n: prs[[k for k, v in numbers.items() if v == n][0]]
+        body = lambda name: {"repo": "example/gimle", "number": numbers[name], "head": head}
+        for name in cases:
+            ran.clear()
+            code, out = acts.act("pr.merge", body(name), lambda *a: None)
+            self.assertEqual((code, out["state"]), (409, "needs-anyway"), f"{name} must not merge on one click")
+            self.assertEqual(ran, [], f"{name}: nothing ran on the first click")
+            code, out = acts.act("pr.merge", dict(body(name), anyway=True), lambda *a: None)
+            self.assertEqual(code, 200, f"{name}: the second, explicit click merges ({out})")
+        ran.clear()
+        self.assertEqual(acts.act("pr.merge", body("green"), lambda *a: None)[0], 200, "green and approved: one click")
+        self.assertEqual(len(ran), 1)
+        code, out = acts.act("pr.merge", dict(body("draft"), anyway=True), lambda *a: None)
+        self.assertEqual(code, 409, "a draft is never merged, not even with merge anyway")
+        ran.clear()
+        items = [body(name) for name in prs]
+        code, out = acts.act("pr.merge_green", {"items": items, "anyway": True}, lambda *a: None)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["said"].split(";")[0], f"merged #{numbers['green']}", "only the measured green, approved PR")
+        self.assertEqual(len(ran), 1, "merge all green ran one merge, never one the page called green by mistake")
+        for name in list(cases) + ["draft"]:
+            self.assertIn(f"#{numbers[name]}", out["said"].split(":")[0], f"{name} is named as left")
+            self.assertTrue(any(x.startswith(f"#{numbers[name]}: ") for x in out["left"]), f"{name} keeps its reason")
+
+    def test_merge_reads_the_login_fresh_not_the_cache(self):
+        """The display may cache whose hand it is; a merge never does. A switch of gh account inside the cache window
+        is caught at the merge itself, and nothing runs under the other hand."""
+        import acts
+        ran, login = [], ["ada"]
+        saved = (acts.rune, acts._pr_now, acts.run, dict(acts._LOGIN))
+        self.addCleanup(lambda: (setattr(acts, "rune", saved[0]), setattr(acts, "_pr_now", saved[1]),
+                                 setattr(acts, "run", saved[2]), acts._LOGIN.update(saved[3])))
+
+        def run(argv, timeout=60, stdin=None):
+            if argv[:3] == ["gh", "api", "user"]:
+                return login[0] + "\n"
+            ran.append(argv)
+            return ""
+        acts.run, acts.rune = run, (lambda *a: True)
+        acts._LOGIN.update(at=0.0, login="")
+        os.environ["VALASKJALF_MERGE_LOGIN"] = "ada"
+        acts._pr_now = lambda repo, n: {"state": "OPEN", "headRefOid": "a" * 40, "title": "t", "isDraft": False,
+                                        "reviewDecision": "APPROVED", "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        self.assertTrue(acts.merge_identity()["ok"], "the button shows his hand (and caches it)")
+        login[0] = "someone-else"                      # gh is switched inside the 300 s window
+        self.assertTrue(acts.merge_identity()["ok"], "the display may still show the cached hand")
+        code, out = acts.act("pr.merge", {"repo": "example/gimle", "number": 3}, lambda *a: None)
+        self.assertEqual(code, 403, out)
+        self.assertIn("someone-else", out["reason"], "the merge read the login fresh and names whose it found")
+        self.assertEqual(ran, [], "nothing merged under another hand")
+        login[0] = "ada"
+        code, out = acts.act("pr.merge", {"repo": "example/gimle", "number": 3}, lambda *a: None)
+        self.assertEqual(code, 200, out)
+        self.assertIn("as ada", out["said"])
+
+    def test_the_page_calls_no_gates_amber(self):
+        import wires
+        self.assertEqual(wires._gates([]), ("no gates", "amber"), "a green that was not measured is not a green")
+        self.assertEqual(wires._gates([{"conclusion": "SUCCESS"}])[1], "")
+        self.assertEqual(wires.second_click_reasons({"statusCheckRollup": [{"conclusion": "SUCCESS"}],
+                                                     "reviewDecision": "APPROVED"})[1], [])
+
+    def test_his_line_is_his_file_and_mentions_wake(self):
+        import acts
+        room = os.path.join(self.tmp, "room")
+        os.makedirs(room)
+        os.environ["VALASKJALF_ROOM_DIR"] = room
+        os.environ["VALASKJALF_ROOM_SPEAKER"] = "ada"
+        handed = []
+        saved = (acts.arm_send, acts.rune, acts.machines)
+        self.addCleanup(lambda: (setattr(acts, "arm_send", saved[0]), setattr(acts, "rune", saved[1]),
+                                 setattr(acts, "machines", saved[2])))
+        acts.arm_send = lambda m, line: handed.append((m, line)) or "handed"
+        acts.rune = lambda *a: True
+        acts.machines = lambda: {"host-b"}
+        server.HALL = None
+        code, out = server.say("ada", "morning @host-b and @nobody", ["host-b", "nobody"], reply_to="bo:1", ask=True)
+        self.assertEqual(code, 200)
+        self.assertEqual([m for m, _ in handed], ["host-b"])
+        self.assertIn("@nobody", " ".join(out["missed"]))
+        with open(os.path.join(room, "ada.jsonl")) as fh:
+            line = json.loads(fh.read().splitlines()[-1])
+        self.assertEqual((line["from"], line["reply_to"]), ("ada", "bo:1"))
+        self.assertRegex(line["text"], r"\[ask ask-\d{8}T\d{6}Z-[0-9a-f]{4}\]")
+        os.environ["VALASKJALF_ROOM_SPEAKER"] = "../escape"
+        self.assertEqual(server.say("ada", "x", [])[0], 409, "a speaker name that is a path is no writer")
+
+    def test_json_door_carries_actions_redacted(self):
+        os.environ["VALASKJALF_DOOR_MAIL"] = self.door("mail-act", json.dumps({"rows": [
+            {"text": "from a@b.example.org", "act": {"type": "mail", "thread": "t1", "subject": "on 198.51.100.11"}},
+            {"text": "x", "act": {"type": "shell", "cmd": "rm"}}]}))
+        r = doors.read_panel("mail")
+        self.assertEqual(r["rows"][0]["act"]["subject"], "on ‹address›")
+        self.assertNotIn("@", r["rows"][0]["text"])
+        self.assertNotIn("act", r["rows"][1], "a row type the hall does not know carries no action")
 
 
 if __name__ == "__main__":

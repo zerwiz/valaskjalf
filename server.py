@@ -13,10 +13,27 @@ four JSON doors. It trusts the identity the gate has already established, passed
     GET  /api/glance           every panel in one of four states, and the morning sentence
     GET  /api/panel/<id>       one panel with every row (the side sheet)
     GET  /api/room             the council's lines, and its asks grouped with their answers
-    POST /api/room/say         his line, handed to the room's writer door (VALASKJALF_ROOM_DOOR)
+    GET  /api/stream           Server-Sent Events: a panel the moment its source changes (?topics=glance,room)
+    GET  /api/merge-identity   whose hand a merge would be, shown on the button before he clicks
+    POST /api/room/say         his line: to VALASKJALF_ROOM_DOOR, else written to his own room file
+                               (VALASKJALF_ROOM_SPEAKER), each @mention handed to that seat's arm holder
+    POST /api/act              one click: {kind, …} through an existing door, one Rune each (acts.py)
 
-Reading is not deciding: nothing here merges, sends, deletes or fixes. The one write — his own line in
-the council — goes to a declared door with fixed arguments, never to a shell string.
+REAL TIME. The page holds one EventSource. A watcher polls the mtimes of the home's records every half second
+(the wake queue, the Runes, the status shelf, the room, the mail store, the fleet registry) and re-reads exactly
+the panels built from what changed; every other door is re-read on its own short clock. A panel whose content
+changed is pushed whole (`event: panel`); one that only re-measured sends its new time (`event: measured`).
+A comment line every 15 s keeps proxies from closing the stream. No framework, no dependency: the stdlib server
+writes `text/event-stream` unbuffered, with `X-Accel-Buffering: no`, and the page falls back to polling only
+while the stream is shut.
+
+Reading is a glance; every write is his click. A click goes to `POST /api/act` (acts.py): one existing door with fixed
+arguments, never a shell string, and one Rune for every act that hands, changes or merges something. His line in the
+council goes to a declared door the same way. THE MERGE (his law, 2026-11-21, "Everything merges!"): a merge runs
+`gh pr merge --match-head-commit <the sha he saw>` under HIS login only, read fresh for every merge, and refused under
+any other identity. A PR whose gates are measured green and whose review is approved merges on one click; a red,
+pending or unmeasured gate, a missing approval or a conflict needs a second, explicit "merge anyway"; a draft is never
+merged; "merge all green" re-checks every PR on the server. Nothing here sends mail, deletes or fixes.
 """
 from __future__ import annotations
 
@@ -26,7 +43,11 @@ import ipaddress
 import json
 import mimetypes
 import os
+import queue
+import re
+import secrets
 import shlex
+import unicodedata
 import subprocess
 import sys
 import threading
@@ -34,6 +55,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import acts   # noqa: E402
 import doors  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,16 +76,129 @@ def state_dir() -> str:
     return os.environ.get("VALASKJALF_STATE", "").strip() or os.path.expanduser("~/.local/state/valaskjalf")
 
 
+class Hub:
+    """Every open stream's queue. publish() never blocks: a stream too slow to keep up loses its oldest event and
+    gets a fresh `glance` on its next read, never a stale page."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.subs: list[queue.Queue] = []
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=200)
+        with self.lock:
+            self.subs.append(q)
+        return q
+
+    def drop(self, q) -> None:
+        with self.lock:
+            if q in self.subs:
+                self.subs.remove(q)
+
+    def publish(self, event: str, data: dict) -> None:
+        with self.lock:
+            subs = list(self.subs)
+        for q in subs:
+            try:
+                q.put_nowait((event, data))
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(("resync", {}))
+                except (queue.Empty, queue.Full):
+                    pass
+
+
+def watch_targets() -> dict:
+    """source name → the files whose change re-reads the panels built from it."""
+    home = doors.ymir_home()
+    out: dict = {"room": os.path.join(doors.room_dir(), "*.jsonl")} if doors.room_dir() else {}
+    if home:
+        out.update({
+            "wakes": os.path.join(home, "state", ".wake-queue"),
+            "runes": os.path.join(home, "hodd", "memory", "runes_audit.md"),
+            "status": os.path.join(home, "state", "*.status"),
+            "mail": os.path.join(home, "hodd", "memory", "mail", "*.jsonl"),
+            "fleet": os.path.join(home, "hodd", "data", "fleet.json"),
+        })
+    return out
+
+
+def _stamp(pattern: str):
+    import glob as _glob
+    paths = _glob.glob(pattern) if any(c in pattern for c in "*?[") else [pattern]
+    marks = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            marks.append((p, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    return tuple(sorted(marks))
+
+
 class Hall:
-    """The board of panels plus the background refresher that keeps it current."""
+    """The board of panels, the background refresher, the source watcher and the event hub."""
 
     def __init__(self, board: doors.Board, start: bool = True):
         self.board = board
+        self.hub = Hub()
         self.next_at = {pid: 0.0 for pid in doors.PANELS}
         self.busy: set[str] = set()
+        self.again: set[str] = set()
         self.lock = threading.Lock()
+        self.stamps: dict = {}
+        self.room_version = 0
+        board.listeners.append(self._changed)
         if start:
             threading.Thread(target=self._loop, daemon=True, name="valaskjalf-refresh").start()
+            threading.Thread(target=self._watch, daemon=True, name="valaskjalf-watch").start()
+
+    # ── pushes ──
+    def _changed(self, pid: str, changed: bool) -> None:
+        view = self.board.view(pid)
+        if changed:
+            self.hub.publish("panel", view)
+            self.hub.publish("sentence", self.sentence())
+        else:
+            self.hub.publish("measured", {"id": pid, "state": view["state"], "measured_at": view.get("measured_at"),
+                                          "road": view.get("road")})
+
+    def kick(self, *pids: str) -> None:
+        """Re-read these panels now, out of their clock (a source changed, or he clicked)."""
+        for pid in pids:
+            if pid not in doors.PANELS:
+                continue
+            with self.lock:
+                if pid in self.busy:
+                    self.again.add(pid)
+                    continue
+                self.busy.add(pid)
+                self.next_at[pid] = time.time() + doors.PANELS[pid]["every"]
+            threading.Thread(target=self._one, args=(pid,), daemon=True).start()
+
+    def _watch(self) -> None:
+        every = float(os.environ.get("VALASKJALF_WATCH_SECONDS", "0.5"))
+        first = True
+        while True:
+            for name, pattern in watch_targets().items():
+                stamp = _stamp(pattern)
+                if self.stamps.get(name) != stamp:
+                    self.stamps[name] = stamp
+                    if not first:
+                        self.source_changed(name)
+            first = False
+            time.sleep(every)
+
+    def source_changed(self, name: str) -> None:
+        if name == "room":
+            self.room_version += 1
+            self.hub.publish("room-changed", {"version": self.room_version})
+            self.hub.publish("sentence", self.sentence())
+            return
+        if name in ("status", "fleet"):
+            doors.COLLECTOR.at = 0.0      # the seats' answer is stale the moment a status line lands
+        self.kick(*[pid for pid, meta in doors.PANELS.items() if name in meta.get("sources", [])])
 
     def _loop(self):
         while True:
@@ -84,43 +219,125 @@ class Hall:
         finally:
             with self.lock:
                 self.busy.discard(pid)
+                again = pid in self.again
+                self.again.discard(pid)
+        if again:
+            self.kick(pid)
+
+    def council(self) -> dict:
+        try:
+            room = doors.read_room()
+            return {"state": "live", "count": room["count"], "last": room["lines"][-3:],
+                    "open_asks": room["open_asks"], "speakers": room["speakers"]}
+        except doors.DoorError as exc:
+            return {"state": exc.state, "reason": exc.reason, "count": None, "last": [], "speakers": []}
+
+    def sentence(self) -> dict:
+        views = {pid: self.board.view(pid) for pid in doors.PANELS}
+        return {"sentence": doors.morning_sentence(views, operator_name(), _dt.datetime.now().hour),
+                "council": self.council(), "measured_at": doors.now_iso()}
 
     def glance(self) -> dict:
         views = {pid: self.board.view(pid) for pid in doors.PANELS}
         hour = _dt.datetime.now().hour
-        try:
-            room = doors.read_room()
-            council = {"state": "live", "count": room["count"], "last": room["lines"][-3:],
-                       "open_asks": room["open_asks"], "speakers": room["speakers"]}
-        except doors.DoorError as exc:
-            council = {"state": exc.state, "reason": exc.reason, "count": None, "last": [], "speakers": []}
         return {"sentence": doors.morning_sentence(views, operator_name(), hour), "panels": views,
-                "council": council, "measured_at": doors.now_iso(),
-                "room_door": bool(os.environ.get("VALASKJALF_ROOM_DOOR", "").strip())}
+                "council": self.council(), "measured_at": doors.now_iso(), "room_door": room_writer() != "",
+                "operator": operator_name()}
 
 
 HALL: Hall | None = None
 
 
-def say(person: str, text: str, mentions: list[str]) -> tuple[int, dict]:
-    """Hand his line to the room's writer door. Without a declared door the line is not sent, and the
-    answer names the value that would send it — the composer keeps the draft."""
-    line = os.environ.get("VALASKJALF_ROOM_DOOR", "").strip()
-    if not line:
+SPEAKER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def room_writer() -> str:
+    """Which road his line takes: `door` (VALASKJALF_ROOM_DOOR), `file` (VALASKJALF_ROOM_SPEAKER), or ''."""
+    if os.environ.get("VALASKJALF_ROOM_DOOR", "").strip():
+        return "door"
+    if SPEAKER.match(os.environ.get("VALASKJALF_ROOM_SPEAKER", "").strip()) and doors.room_dir():
+        return "file"
+    return ""
+
+
+def fold(name: str) -> str:
+    """Þórr, thorr and THORR are one seat: fold case, œ/æ/ð/þ and accents before comparing names."""
+    name = str(name).lower().replace("œ", "oe").replace("æ", "ae").replace("ð", "d").replace("þ", "th")
+    return "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+
+
+def mention_machines(mentions: list[str]) -> dict:
+    """@name → machine, from the fleet panel (seat names and machine names) and the registry."""
+    seats: dict = {}
+    if HALL:
+        for r in HALL.board.view("fleet").get("rows") or []:
+            a = r.get("act") or {}
+            if a.get("machine"):
+                seats[fold(a["machine"])] = a["machine"]
+                if a.get("seat"):
+                    seats[fold(a["seat"])] = a["machine"]
+    for m in acts.machines():
+        seats.setdefault(fold(m), m)
+    return {m: seats.get(fold(m), "") for m in mentions}
+
+
+def say(person: str, text: str, mentions: list[str], reply_to: str | None = None, ask: bool = False) -> tuple[int, dict]:
+    """His line in the council. A declared door wins (VALASKJALF_ROOM_DOOR); else the hall is the one writer of his
+    own room file (VALASKJALF_ROOM_SPEAKER) — one writer per file, so nothing collides — and each @mention is handed
+    to that seat's arm holder through the arm wire. Without either, the composer keeps the draft and says why."""
+    road = room_writer()
+    if ask:
+        text = f"{text}  [ask ask-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(2)}]"
+    if not road:
         return 409, {"state": "unconfigured",
-                     "reason": "VALASKJALF_ROOM_DOOR — the room's writer door; none exists yet (plan 334 phase E). "
-                               "Your line is kept here as a draft, not sent."}
-    argv = shlex.split(line)
-    payload = json.dumps({"from": person, "text": text, "mentions": mentions, "ts": doors.now_iso(),
-                          "via": "valaskjalf"})
+                     "reason": "VALASKJALF_ROOM_SPEAKER (his own file in the room) or VALASKJALF_ROOM_DOOR — the "
+                               "room has no writer here. Your line is kept here as a draft, not sent."}
+    if road == "door":
+        argv = shlex.split(os.environ["VALASKJALF_ROOM_DOOR"])
+        payload = json.dumps({"from": person, "text": text, "mentions": mentions, "ts": doors.now_iso(),
+                              "via": "valaskjalf", "reply_to": reply_to})
+        try:
+            proc = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 502, {"state": "down", "reason": f"the room's door did not answer ({exc.__class__.__name__})"}
+        if proc.returncode != 0:
+            return 502, {"state": "down", "reason": f"the room's door refused (exit {proc.returncode}): "
+                                                    f"{doors.redact(proc.stderr.strip())[:160]}"}
+        acts.rune("say", f"a line in the council through the room door: {text[:300]}")
+        return 200, {"state": "sent", "mentions": mentions, "said": "your line is in the room (its door)"}
+    speaker = os.environ["VALASKJALF_ROOM_SPEAKER"].strip()
+    line = {"ts": doors.now_iso(), "from": speaker, "text": text, "reply_to": reply_to, "machine": "valaskjalf",
+            "harness": "the hall", "via": "valaskjalf", "person": True}
     try:
-        proc = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return 502, {"state": "down", "reason": f"the room's door did not answer ({exc.__class__.__name__})"}
-    if proc.returncode != 0:
-        return 502, {"state": "down", "reason": f"the room's door refused (exit {proc.returncode}): "
-                                                f"{doors.redact(proc.stderr.strip())[:160]}"}
-    return 200, {"state": "sent", "mentions": mentions}
+        os.makedirs(doors.room_dir(), exist_ok=True)
+        with open(os.path.join(doors.room_dir(), speaker + ".jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        return 502, {"state": "down", "reason": f"his room file could not be written ({exc.__class__.__name__})"}
+    woke, missed = [], []
+    for name, machine in mention_machines(mentions).items():
+        if not machine:
+            missed.append(f"@{name} (no seat by that name)")
+            continue
+        try:
+            acts.arm_send(machine, f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}"
+                                   " — answer in the room")
+            woke.append(f"@{name}")
+        except acts.Refused as exc:
+            missed.append(f"@{name} ({exc.reason[:80]})")
+    sync = os.environ.get("VALASKJALF_ROOM_SYNC", "").strip()
+    synced = ""
+    if sync:
+        try:
+            subprocess.run(shlex.split(sync), capture_output=True, timeout=60, stdin=subprocess.DEVNULL, check=True)
+            synced = " · carried to the fleet"
+        except (OSError, subprocess.SubprocessError):
+            synced = " · NOT carried yet (VALASKJALF_ROOM_SYNC failed)"
+    acts.rune("say", f"a line in the council{' (an ask)' if ask else ''}: {text[:300]}"
+                     + (f" · woke {', '.join(woke)}" if woke else ""))
+    said = "your line is in the room" + synced + (f" · wakes handed to {', '.join(woke)}" if woke else "") + \
+        (f" · not woken: {'; '.join(missed)}" if missed else "")
+    return 200, {"state": "sent", "mentions": mentions, "woke": woke, "missed": missed, "said": said}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -156,10 +373,14 @@ class Handler(BaseHTTPRequestHandler):
             if pid not in doors.PANELS:
                 return self._json(404, {"reason": "no such panel"})
             return self._json(200, HALL.board.view(pid))
+        if path == "/api/stream":
+            return self._stream()
+        if path == "/api/merge-identity":
+            return self._json(200, acts.merge_identity())
         if path == "/api/room":
             try:
-                return self._json(200, dict(doors.read_room(), state="live",
-                                            room_door=bool(os.environ.get("VALASKJALF_ROOM_DOOR", "").strip())))
+                return self._json(200, dict(doors.read_room(), state="live", room_door=room_writer() != "",
+                                            room_road=room_writer()))
             except doors.DoorError as exc:
                 return self._json(200, {"state": exc.state, "reason": exc.reason, "lines": [], "asks": [],
                                         "speakers": [], "count": None})
@@ -169,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
         person = self._person()
         if person is None:
             return
-        if self.path != "/api/room/say":
+        if self.path not in ("/api/room/say", "/api/act"):
             return self._send(404, "text/plain", b"not found")
         # A cross-site form cannot set this header; the page always does.
         if self.headers.get("X-Valaskjalf") != "1":
@@ -181,12 +402,64 @@ class Handler(BaseHTTPRequestHandler):
             doc = json.loads(self.rfile.read(length))
         except ValueError:
             return self._json(400, {"reason": "not JSON"})
+        if not isinstance(doc, dict):
+            return self._json(400, {"reason": "not a JSON object"})
+        if self.path == "/api/act":
+            code, body = acts.act(str(doc.get("kind", "")), doc, HALL.kick)
+            return self._json(code, body)
         text = str(doc.get("text", "")).strip()[:MAX_LINE]
         mentions = [str(m)[:40] for m in doc.get("mentions", []) if isinstance(m, str)][:12]
+        reply_to = str(doc["reply_to"])[:80] if doc.get("reply_to") else None
         if not text:
             return self._json(400, {"reason": "an empty line is not a line"})
-        code, body = say(person, text, mentions)
+        code, body = say(person, text, mentions, reply_to, bool(doc.get("ask")))
         return self._json(code, body)
+
+    def _stream(self):
+        """Server-Sent Events. Unbuffered, never cached, never transformed: it must pass a reverse proxy and a
+        tunnel untouched. The first event is the whole glance, so a reconnect is a resync."""
+        topics = set((self.path.split("topics=", 1)[1].split("&")[0] if "topics=" in self.path else "glance,room")
+                     .split(","))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        q = HALL.hub.subscribe()
+        keep = float(os.environ.get("VALASKJALF_KEEPALIVE_SECONDS", "15"))
+
+        def out(event: str, data: dict) -> None:
+            body = json.dumps(data, separators=(",", ":"))
+            self.wfile.write(f"event: {event}\ndata: {body}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            self.wfile.write(b"retry: 4000\n\n")
+            out("glance", HALL.glance())
+            while True:
+                try:
+                    event, data = q.get(timeout=keep)
+                except queue.Empty:
+                    self.wfile.write(b": keep-alive\n\n")
+                    self.wfile.flush()
+                    continue
+                if event == "resync":
+                    out("glance", HALL.glance())
+                elif event in ("panel", "measured", "sentence") and "glance" in topics:
+                    out(event, data)
+                elif event == "room-changed" and "room" in topics:
+                    try:
+                        out("room", dict(doors.read_room(), state="live", room_door=room_writer() != "",
+                                         room_road=room_writer()))
+                    except doors.DoorError as exc:
+                        out("room", {"state": exc.state, "reason": exc.reason, "lines": [], "asks": [],
+                                     "speakers": [], "count": None})
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            HALL.hub.drop(q)
 
     def _file(self, rel: str):
         real = os.path.realpath(os.path.join(STATIC, rel))
@@ -209,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+                         "default-src 'self'; connect-src 'self'; style-src 'self' https://fonts.googleapis.com; "
                          "font-src https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)

@@ -73,6 +73,64 @@ async function touchTargets(p, label) {
 const columns = (p) => p.evaluate(() => getComputedStyle(document.getElementById("grid")).gridTemplateColumns.split(" ").length);
 const railWidth = (p) => p.evaluate(() => Math.round(document.getElementById("rail").getBoundingClientRect().width));
 
+// --live: the wired hall at phone (390) and desk (1440) — the morning sentence first, every row clickable, the action
+// sheet, the merge confirm (shown, NEVER clicked through), a toast, the room's composer, and a short clip at desk size.
+// It fires no act that changes anything: the only act it sends is one the hall must refuse (a card on a board the
+// machine cannot reach), so the toast is drawn without touching a real record. Run it against a hall on loopback.
+if (process.argv.includes("--live")) {
+  for (const [w, h, touch, tag] of [[1440, 900, false, "desk-1440"], [390, 844, true, "phone-390"]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: touch ? 2 : 1,
+      isMobile: touch, hasTouch: touch, extraHTTPHeaders: { "Remote-User": who },
+      recordVideo: touch || !process.env.SHOTS_VIDEO ? undefined : { dir: out, size: { width: w, height: h } } });
+    const p = await ctx.newPage();
+    await p.goto(base + "/#glance", { waitUntil: "domcontentloaded" });
+    await p.waitForSelector("#grid .panel", { timeout: 30000 });
+    await p.waitForFunction(() => document.querySelector(".road-dot.stream"), null, { timeout: 15000 }).catch(() => {});
+    await p.waitForTimeout(800);
+    await noHScroll(p, tag);
+    const m = await p.evaluate(() => {
+      const g = document.querySelector(".sentence .greet").getBoundingClientRect();
+      return { greetTop: Math.round(g.top), greetSize: parseFloat(getComputedStyle(document.querySelector(".sentence .greet")).fontSize),
+        clauses: document.querySelectorAll(".sentence .clause").length,
+        rows: document.querySelectorAll("#grid .rows li").length, clickable: document.querySelectorAll("#grid .rows li.can").length,
+        stream: !!document.querySelector(".road-dot.stream") };
+    });
+    ok(m.greetTop < 140, `${tag}: the morning greeting is the first thing on the page (top ${m.greetTop} px)`);
+    ok(m.greetSize >= 30, `${tag}: the greeting has room (${m.greetSize} px)`);
+    ok(m.clauses >= 1, `${tag}: the sentence's clauses stand on their own lines (${m.clauses})`);
+    ok(m.rows > 0 && m.clickable === m.rows, `${tag}: every glance row does something when clicked (${m.clickable}/${m.rows})`);
+    ok(m.stream, `${tag}: the page hears the hall over the live stream`);
+    await shot(p, `${tag}-after-glance`);
+    await shot(p, `${tag}-after-glance-full`, true);
+    // an alarm row → its actions
+    await p.click("#panel-now li.can >> nth=0"); await p.waitForSelector("#sheet:not([hidden]) .acts"); await p.waitForTimeout(300);
+    await shot(p, `${tag}-after-alarm-actions`);
+    // a refused act draws the toast, and changes nothing: a card on a board this machine cannot reach
+    await p.click('#sheet button.act:has-text("Make it a card")'); await p.waitForSelector(".toast.show"); await p.waitForTimeout(1500);
+    await shot(p, `${tag}-after-toast`);
+    // a PR → the merge confirm, which shows the gates and whose hand it is; it is NOT clicked
+    if (await p.locator("#panel-prs li.can").count()) {
+      await p.click("#panel-prs li.can >> nth=0"); await p.waitForSelector("#sheet:not([hidden]) .acts");
+      await p.click('#sheet button.act.merge'); await p.waitForSelector(".merge-box", { timeout: 20000 }); await p.waitForTimeout(300);
+      await shot(p, `${tag}-after-merge-confirm`);
+      await p.keyboard.press("Escape");
+    }
+    // a seat → its actions
+    await p.click("#panel-fleet li.can >> nth=0"); await p.waitForSelector("#sheet:not([hidden]) .acts"); await p.waitForTimeout(250);
+    await shot(p, `${tag}-after-seat-actions`); await p.keyboard.press("Escape");
+    // a section
+    await p.goto(base + "/#section/alarms", { waitUntil: "domcontentloaded" }); await p.waitForTimeout(900);
+    await shot(p, `${tag}-after-alarms`);
+    await p.goto(base + "/#room", { waitUntil: "domcontentloaded" }); await p.waitForSelector("#messages .msg", { timeout: 20000 }); await p.waitForTimeout(500);
+    await shot(p, `${tag}-after-room`);
+    if (!touch) { await p.keyboard.press("?"); await p.waitForTimeout(300); await shot(p, `${tag}-after-keys`); }
+    await ctx.close();
+  }
+  await browser.close();
+  console.log(fails.length ? `${fails.length} FAILED` : "all measurements passed");
+  process.exit(fails.length ? 1 : 0);
+}
+
 if (statesOnly) {
   for (const [w, h, touch, tag] of [[1440, 900, false, "desktop-1440x900"], [390, 844, true, "phone-390x844"]]) {
     const { ctx, p } = await page(w, h, touch);
