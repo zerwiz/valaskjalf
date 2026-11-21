@@ -104,3 +104,65 @@ python3 apps/valaskjalf/tests/test_hall.py
 | a panel reads **NOT SET** | its value is unset on this host | the panel names the value; set it in the environment file |
 | a panel reads **DOWN** | its door did not answer | the panel names the road; run that door by hand on the host |
 | a panel reads **cached** | its door stopped answering after it once did | the reason and the age are on the panel; the cache is in `~/.local/state/valaskjalf/` and is safe to delete |
+
+## 2026-11-21 · Live, and every row acts
+
+The hall now pushes changes over a stream, wires every panel, and acts on a click. The steps above still stand. These
+are added after them.
+
+### 5 · Let the stream through the portal
+
+Server-Sent Events need the proxy to pass each event as it is written. Caddy does this for `text/event-stream` on its
+own; say it out loud anyway, so a later edit cannot buffer it. In the block from step 3, change the last line:
+
+```
+    reverse_proxy 127.0.0.1:8495 {
+        flush_interval -1
+    }
+```
+
+Restart the portal as in step 3.
+
+**Proof:** signed in as him, open `/valaskjalf/`. The top bar reads `live stream`, not `polling every 15 s`. From a
+shell on the host, `curl -sN -H 'Remote-User: <his identity>' 127.0.0.1:8495/api/stream | head -3` prints
+`retry: 4000` and an `event: glance` line.
+
+### 6 · Name the doors the panels read
+
+Add these key names to `~/.config/valaskjalf/valaskjalf.env`. Fill the values on the host; never in git.
+
+```
+VALASKJALF_GITHUB_REPOS=<owner/name,owner/name — the repos whose PRs he watches>
+VALASKJALF_MERGE_LOGIN=<his GitHub login>
+VALASKJALF_BOARD_PLACE=<workspace>/<project — his place on the board>
+VALASKJALF_SECRETS_DOOR=<the vault's emit command — prints KEY=value; only PLANE_API_TOKEN and PLANE_API_BASE are kept>
+VALASKJALF_ROOM_SPEAKER=<the name of his own file in the room>
+VALASKJALF_ROOM_SYNC=<the home's sync command, which carries the room file to the fleet>
+```
+
+Then `systemctl --user restart valaskjalf`.
+
+**Proof:** `curl -s -H 'Remote-User: <his identity>' 127.0.0.1:8495/api/glance | python3 -c 'import json,sys;
+print({k:v["state"] for k,v in json.load(sys.stdin)["panels"].items()})'` prints `live` for every panel whose door
+answers on the host. A panel that does not answer is `down` or `unconfigured`, and its reason names what it lacks.
+
+### 7 · Make the merge his
+
+The hall merges only under his GitHub login. On the heart, `gh` must be signed in as him:
+
+```
+gh auth status
+```
+
+**Proof:** `curl -s -H 'Remote-User: <his identity>' 127.0.0.1:8495/api/merge-identity` prints `"ok": true` and his
+login. If it prints another person's login, the hall refuses every merge and the button says so; sign `gh` in as him
+(`gh auth login`, by his own hand) before anything else.
+
+### 8 · Prove it
+
+```
+python3 apps/valaskjalf/tests/test_hall.py
+```
+
+**Proof:** the last line is `OK`, after 26 tests. Among them, a wake line written to the home reaches the page over
+the stream inside 2 s, and a merge under any login but his is refused.
