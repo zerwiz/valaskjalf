@@ -31,8 +31,7 @@ for f in $(comm -12 <(printf '%s\n' "$incoming" | sort -u) <(printf '%s\n' "$loc
   if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then git checkout -q -- "$f"; else rm -f "$f"; fi
   healed+=("$f")
 done
-git -c user.name="${GIT_AUTHOR_NAME:-zerwiz}" -c user.email="${GIT_AUTHOR_EMAIL:-47485140+zerwiz@users.noreply.github.com}" \
-  merge -q --no-edit origin/main 2>&1 | tail -1
+git merge -q --no-edit origin/main 2>&1 | tail -1
 for f in "${healed[@]}"; do
   [ -f "$f" ] || : > "$f"
   grep -vxF -f "$f" "$tmp/$f" | grep -v '^$' >> "$f" || true        # this machine's lines origin lacks, appended
