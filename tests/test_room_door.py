@@ -22,5 +22,22 @@ class Room(unittest.TestCase):
         self.assertEqual(r["open_asks"], 0)              # the fresh review-watch ask is chatter, not his
         self.assertEqual(r["asks"][0]["answers"][0]["text"].split(":")[1].strip()[:8], "RECEIVED")
 
+
+class Waiting(unittest.TestCase):
+    def test_wake_waits_for_the_arm(self):
+        import server, acts
+        os.environ["VALASKJALF_STATE"] = tempfile.mkdtemp()
+        calls = {"n": 0, "up": False}
+        def fake(machine, line):
+            calls["n"] += 1
+            if not calls["up"]:
+                raise acts.Refused("arm-send.sh refused (exit 3): no arm is held", "down", 502)
+            return "ok"
+        acts.arm_send, acts.rune = fake, (lambda *a, **k: True)
+        server.queue_wake("host-a", "the line", "seat-a")
+        self.assertEqual(server.deliver_pending(), (0, 1))     # arm away: kept
+        calls["up"] = True
+        self.assertEqual(server.deliver_pending(), (1, 0))     # arm back: handed, queue empty
+
 if __name__ == "__main__":
     unittest.main()

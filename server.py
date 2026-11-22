@@ -251,6 +251,55 @@ HALL: Hall | None = None
 SPEAKER = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 
+# ── wakes that wait: a seat whose arm is briefly not held (a watcher restarting) gets the wake when it returns ──
+_PEND_LOCK = threading.Lock()
+
+
+def _pending_path() -> str:
+    return os.path.join(state_dir(), "pending-wakes.jsonl")
+
+
+def queue_wake(machine: str, line: str, name: str) -> None:
+    os.makedirs(state_dir(), exist_ok=True)
+    with _PEND_LOCK, open(_pending_path(), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": time.time(), "machine": machine, "line": line, "name": name}) + "\n")
+
+
+def deliver_pending(max_age: float = 86400.0) -> tuple[int, int]:
+    """Hand every waiting wake whose arm is back; keep the rest; drop what is older than a day (said in a Rune)."""
+    path = _pending_path()
+    with _PEND_LOCK:
+        try:
+            rows = [json.loads(x) for x in open(path, encoding="utf-8") if x.strip()]
+        except (OSError, ValueError):
+            return 0, 0
+        keep, sent = [], 0
+        for r in rows:
+            if time.time() - r.get("ts", 0) > max_age:
+                acts.rune("say", f"a waiting wake to @{r.get('name')} was dropped after a day: no arm came back on {r.get('machine')}")
+                continue
+            try:
+                acts.arm_send(r["machine"], r["line"])
+                sent += 1
+                acts.rune("say", f"a waiting wake reached @{r.get('name')} on {r['machine']} when its arm returned")
+            except acts.Refused:
+                keep.append(r)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r) + "\n" for r in keep)
+        os.replace(tmp, path)
+    return sent, len(keep)
+
+
+def _pending_loop(every: float = 30.0) -> None:
+    while True:
+        time.sleep(every)
+        try:
+            deliver_pending()
+        except Exception:  # noqa: BLE001 — the loop must outlive one bad turn
+            pass
+
+
 def room_writer() -> str:
     """Which road his line takes: `door` (VALASKJALF_ROOM_DOOR), `file` (VALASKJALF_ROOM_SPEAKER), or ''."""
     if os.environ.get("VALASKJALF_ROOM_DOOR", "").strip():
@@ -328,7 +377,7 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     except OSError as exc:
         return 502, {"state": "down", "reason": f"his room file could not be written ({exc.__class__.__name__})"}
-    woke, missed = [], []
+    woke, missed, waiting = [], [], []
     for name, machine in mention_machines(mentions).items():
         if not machine:
             missed.append(f"@{name} (no seat by that name)")
@@ -339,10 +388,15 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
                      f'{{"ts":"<now Z>","from":"<your-seat>","text":"answers {aid}: RECEIVED — <what you will do>"}}'
                      " — then ship it with bin/vault/home-sync.sh ship") if aid else \
                     " — answer in the room"
-            acts.arm_send(machine, f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}" + reply)
+            body = f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}" + reply
+            acts.arm_send(machine, body)
             woke.append(f"@{name}")
         except acts.Refused as exc:
-            missed.append(f"@{name} ({exc.reason[:80]})")
+            if "no arm is held" in exc.reason or "exit 3" in exc.reason or exc.code in (502, 504):
+                queue_wake(machine, body, name)          # the arm is away for a moment: wait for it, never drop the line
+                waiting.append(f"@{name}")
+            else:
+                missed.append(f"@{name} ({exc.reason[:80]})")
     sync = os.environ.get("VALASKJALF_ROOM_SYNC", "").strip()
     synced = ""
     if sync:
@@ -354,8 +408,9 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
     acts.rune("say", f"a line in the council{' (an ask)' if ask else ''}: {text[:300]}"
                      + (f" · woke {', '.join(woke)}" if woke else ""))
     said = "your line is in the room" + synced + (f" · wakes handed to {', '.join(woke)}" if woke else "") + \
+        (f" · waiting for {', '.join(waiting)} — their arm is away a moment; the wake goes the instant it returns" if waiting else "") + \
         (f" · not woken: {'; '.join(missed)}" if missed else "")
-    return 200, {"state": "sent", "mentions": mentions, "woke": woke, "missed": missed, "said": said}
+    return 200, {"state": "sent", "mentions": mentions, "woke": woke, "waiting": waiting, "missed": missed, "said": said}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -529,6 +584,7 @@ def main(argv):
     if not operator():
         print("note: VALASKJALF_OPERATOR is not set — the hall will let nobody in", file=sys.stderr)
     HALL = Hall(doors.Board(state_dir()))
+    threading.Thread(target=_pending_loop, daemon=True, name="pending-wakes").start()
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
     print(f"valaskjalf on {args.bind}:{args.port} · cache {state_dir()}", flush=True)
     srv.serve_forever()
