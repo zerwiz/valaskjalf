@@ -26,6 +26,7 @@ import glob
 import json
 import os
 import re
+import datetime as _dt_quiet
 import shlex
 import subprocess
 import threading
@@ -899,6 +900,13 @@ def read_room(limit: int = 300) -> dict:
         except OSError:
             continue
     lines.sort(key=lambda x: x["ts"] or "")
+    # the quiet speakers (machine chatter, e.g. review-watch's 'asks the lock owner'): shown only while fresh, and their
+    # asks never count as his open asks (2026-11-22, the Allfather: 565 stale lines buried the room)
+    quiet = {q.strip() for q in os.environ.get("VALASKJALF_ROOM_QUIET", "review-watch").split(",") if q.strip()}
+    hours = float(os.environ.get("VALASKJALF_ROOM_QUIET_HOURS", "6") or 6)
+    cut = (_dt_quiet.datetime.now(_dt_quiet.timezone.utc) - _dt_quiet.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    folded = sum(1 for ln in lines if ln["from"] in quiet and (ln["ts"] or "") < cut)
+    lines = [ln for ln in lines if not (ln["from"] in quiet and (ln["ts"] or "") < cut)]
     asks: dict[str, dict] = {}
     for ln in lines:
         if ln["ask_id"]:
@@ -915,7 +923,7 @@ def read_room(limit: int = 300) -> dict:
     answered.sort(key=lambda a: a["ts"] or "", reverse=True)
     speakers = sorted({ln["from"] for ln in lines if ln["from"]})
     return {"lines": lines[-limit:], "count": len(lines), "asks": answered[:20], "speakers": speakers,
-            "open_asks": sum(1 for a in asks.values() if not a["answers"])}
+            "open_asks": sum(1 for a in asks.values() if not a["answers"] and a["from"] not in quiet), "folded": folded}
 
 
 def _room_line(doc: dict, speaker_file: str, n: int) -> dict:

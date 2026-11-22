@@ -286,6 +286,8 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
     own room file (VALASKJALF_ROOM_SPEAKER) — one writer per file, so nothing collides — and each @mention is handed
     to that seat's arm holder through the arm wire. Without either, the composer keeps the draft and says why."""
     road = room_writer()
+    if mentions and road == "file":
+        ask = True          # a line to a seat carries an ask id, so the holder's RECEIVED comes back as its answer (plan 334 E)
     if ask:
         text = f"{text}  [ask ask-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(2)}]"
     if not road:
@@ -320,8 +322,11 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
             missed.append(f"@{name} (no seat by that name)")
             continue
         try:
-            acts.arm_send(machine, f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}"
-                                   " — answer in the room")
+            aid = (re.search(r"\[ask (ask-[0-9TZ]+-[0-9a-f]+)\]", text) or [None, ""])[1]
+            reply = (f" — RECEIPT owed: answer in the room with `bin/records/room.sh say the-fleet <your-seat> "
+                     f"\"answers {aid}: RECEIVED — <what you will do>\"` and push the home (plan 350 B)") if aid else \
+                    " — answer in the room"
+            acts.arm_send(machine, f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}" + reply)
             woke.append(f"@{name}")
         except acts.Refused as exc:
             missed.append(f"@{name} ({exc.reason[:80]})")
