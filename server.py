@@ -323,8 +323,9 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
             continue
         try:
             aid = (re.search(r"\[ask (ask-[0-9TZ]+-[0-9a-f]+)\]", text) or [None, ""])[1]
-            reply = (f" — RECEIPT owed: answer in the room with `bin/records/room.sh say the-fleet <your-seat> "
-                     f"\"answers {aid}: RECEIVED — <what you will do>\"` and push the home (plan 350 B)") if aid else \
+            reply = (f" — RECEIPT owed (plan 350 B): append one line to $YMIR_HOME/hodd/rooms/the-fleet/<your-seat>.jsonl — "
+                     f'{{"ts":"<now Z>","from":"<your-seat>","text":"answers {aid}: RECEIVED — <what you will do>"}}'
+                     " — then ship it with bin/vault/home-sync.sh ship") if aid else \
                     " — answer in the room"
             acts.arm_send(machine, f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}" + reply)
             woke.append(f"@{name}")
