@@ -276,6 +276,18 @@ def mention_machines(mentions: list[str]) -> dict:
                 seats[fold(a["machine"])] = a["machine"]
                 if a.get("seat"):
                     seats[fold(a["seat"])] = a["machine"]
+    # the roster ($YMIR_HOME/hodd/identity/seats.yaml): each seat's primary and machine agent name its machine — @seat-a, @seat-b
+    try:
+        import yaml  # noqa: PLC0415
+        roster = yaml.safe_load(open(os.path.join(doors.ymir_home(), "hodd", "identity", "seats.yaml"), encoding="utf-8")) or {}
+        for machine, seat in (roster.get("seats") or {}).items():
+            if not isinstance(seat, dict):
+                continue
+            for nm in (seat.get("primary"), (seat.get("machine_agent") or {}).get("name")):
+                if nm:
+                    seats.setdefault(fold(nm), machine)
+    except Exception:  # noqa: BLE001 — a roster that cannot be read names nobody; the fleet panel still does
+        pass
     for m in acts.machines():
         seats.setdefault(fold(m), m)
     return {m: seats.get(fold(m), "") for m in mentions}
