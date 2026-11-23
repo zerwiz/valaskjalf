@@ -31,6 +31,7 @@ import shlex
 import subprocess
 import threading
 import time
+import urllib.request
 
 STATES = ("live", "cached", "down", "unconfigured")
 TERMINAL = {"done", "failed", "resolved"}
