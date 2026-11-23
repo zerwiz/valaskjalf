@@ -26,6 +26,7 @@
     mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
     crons: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     work: '<path d="M4 20l6-6M14 4l6 6-8 8-6-6z"/>',
+    vexa: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
     doors: '<rect x="5" y="3" width="14" height="18" rx="1"/><circle cx="15" cy="12" r="1"/>'
   };
   var SECTIONS = [
@@ -45,7 +46,7 @@
     { id: "doors", label: "Doors", tip: "Doors — what is wired (g d)", route: "section/doors", panels: ["unwired"], key: "d",
       intro: "Every door in the services register, probed: answering · listening but unrouted · configured but stale · absent." }
   ];
-  var GLANCE = ["fleet", "now", "workers", "mail", "work", "prs", "drift"];
+  var GLANCE = ["fleet", "now", "workers", "mail", "work", "vexa", "prs", "drift"];
   var VISIBLE_ROWS = 4;   // what a glance panel holds whole; the rest open in the side sheet
 
   var state = { glance: null, room: null, mode: "lines", wakes: [], route: "glance", road: "connecting",
@@ -319,6 +320,8 @@
       { label: "Merge… (as you)", key: "m", merge: a },
       a.url ? { label: "Open on GitHub", href: a.url } : { label: "Open on GitHub — no link", disabled: true },
       { label: "Ask the heart's keeper to judge it", kind: "pr.judge", body: { repo: a.repo, number: a.number } }]; },
+    vexa: function (a) { return [
+      { label: "Probe Vexa now", kind: "door.probe", body: { id: "vexa" } }]; },
     work: function (a) { return [
       { label: "Read its claim", kind: "work.show", body: { key: a.key }, read: true },
       { label: "Steer the holder — one line", input: "Your line to the holder on " + a.seat, kind: "work.steer", body: { key: a.key, seat: a.seat } },

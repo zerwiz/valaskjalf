@@ -249,6 +249,11 @@ def read_work() -> dict:
             "note": "one claim per task, shared by the fleet (plan 343.12); a stale claim is offered, never stolen"}
 
 
+# ── vexa: meeting bots and transcription on the heart ─────────────────────────────────────────────────────
+def read_vexa() -> dict:
+    return doors.read_vexa()
+
+
 def read_mail() -> dict:
     root = doors.ymir_root()
     if not root:
