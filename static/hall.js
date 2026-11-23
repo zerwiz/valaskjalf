@@ -321,6 +321,8 @@
       { label: "Ask the heart's keeper to judge it", kind: "pr.judge", body: { repo: a.repo, number: a.number } }]; },
     mail: function (a) { return [
       { label: "Open the thread in mail", href: gmail(a.thread) },
+      { label: "Done — handled it (one line how)", input: "How it was handled (e.g. answered by phone, filed in Archive/Clients)", kind: "mail.handle", body: { thread: a.thread }, confirm: "Mark " + a.subject + " as handled?" },
+      { label: "Mark it read (in the hall and in Gmail)", kind: "mail.read", body: { thread: a.thread } },
       { label: "Make it a card on his board", kind: "card.make", body: { title: "Mail: " + a.subject, source: "mail thread " + a.thread } },
       { label: "Ask for a draft reply (waits for your approval; nothing is sent)", input: "What the reply should say (optional)", optional: true, kind: "mail.draft", body: { thread: a.thread, subject: a.subject } }]; },
     card: function (a, r, p) {
