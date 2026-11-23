@@ -628,6 +628,27 @@ def read_crons() -> dict:
             "note": "the door prints one line, not --json"}
 
 
+def read_vexa() -> dict:
+    """Vexa (meeting bots and transcription) on the heart, read through its gateway."""
+    url = os.environ.get("VEXA_URL", "").strip() or "http://127.0.0.1:8056"
+    key = os.environ.get("VEXA_ADMIN_KEY", "").strip()
+    if not key:
+        raise DoorError("unconfigured", "VEXA_ADMIN_KEY — Vexa's admin key (in the vault, by name)")
+    try:
+        req = urllib.request.Request(url + "/health", headers={"X-API-Key": key})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            doc = json.loads(r.read())
+    except Exception as exc:  # noqa: BLE001
+        raise DoorError("down", f"Vexa did not answer: {exc.__class__.__name__}") from None
+    return {"number": doc.get("bots", 0) or 0,
+            "unit": f"Vexa {doc.get('service', 'gateway')} · {doc.get('status', 'unknown')}",
+            "rows": [{"text": f"Vexa {doc.get('status', 'unknown')}",
+                      "meta": f"service {doc.get('service', '?')} · bots {doc.get('bots', 0)} · transcripts {doc.get('transcripts', 0)}",
+                      "tone": "" if doc.get("status") == "ok" else "red",
+                      "act": {"type": "vexa", "status": doc.get("status")}}],
+            "note": "Vexa on the heart, read through its gateway (port 8056). Admin key from the vault."}
+
+
 def unconfigured(env_key: str, what: str):
     def reader() -> dict:
         raise DoorError("unconfigured", f"{env_key} — {what}")
@@ -656,6 +677,7 @@ PANELS: dict[str, dict] = {
                  "read": with_fallback(read_seats_workers, read_workers, "state/*.status here")},
     "mail":     {"title": "Mail", "every": 120, "depth": "glance", "sources": ["mail"], "read": _wired("read_mail")},
     "work":     {"title": "Work", "every": 60, "depth": "glance", "sources": ["claims"], "read": _wired("read_work")},
+    "vexa":     {"title": "Vexa", "every": 60, "depth": "glance", "sources": ["vexa"], "read": read_vexa},
     "prs":      {"title": "Pull requests", "every": 60, "depth": "glance", "sources": [], "read": _wired("read_prs")},
     "drift":    {"title": "Drift", "read": read_drift, "every": 120, "depth": "glance", "sources": ["seats"]},
     "repeats":  {"title": "Repeats", "every": 60, "depth": "section", "sources": ["runes"],
