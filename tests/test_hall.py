@@ -516,6 +516,9 @@ class Live(Clean):
             "mail.draft": {"thread": "abcd1234", "subject": "s"},
             "mail.handle": {"thread": "abcd1234", "how": "answered by phone"},
             "mail.read": {"thread": "abcd1234"},
+            "work.show": {"key": "pr:example/gimle#7"},
+            "work.steer": {"key": "pr:example/gimle#7", "seat": "host-a", "text": "check the build"},
+            "work.release": {"key": "pr:example/gimle#7", "seat": "host-a"},
             "door.probe": {"id": "board"},
         }
         self.assertEqual(set(table), set(acts.ACTS), "every act in the table, and nothing the table does not know")

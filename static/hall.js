@@ -45,7 +45,7 @@
     { id: "doors", label: "Doors", tip: "Doors — what is wired (g d)", route: "section/doors", panels: ["unwired"], key: "d",
       intro: "Every door in the services register, probed: answering · listening but unrouted · configured but stale · absent." }
   ];
-  var GLANCE = ["fleet", "now", "workers", "mail", "prs", "drift"];
+  var GLANCE = ["fleet", "now", "workers", "mail", "work", "prs", "drift"];
   var VISIBLE_ROWS = 4;   // what a glance panel holds whole; the rest open in the side sheet
 
   var state = { glance: null, room: null, mode: "lines", wakes: [], route: "glance", road: "connecting",
@@ -319,6 +319,10 @@
       { label: "Merge… (as you)", key: "m", merge: a },
       a.url ? { label: "Open on GitHub", href: a.url } : { label: "Open on GitHub — no link", disabled: true },
       { label: "Ask the heart's keeper to judge it", kind: "pr.judge", body: { repo: a.repo, number: a.number } }]; },
+    work: function (a) { return [
+      { label: "Read its claim", kind: "work.show", body: { key: a.key }, read: true },
+      { label: "Steer the holder — one line", input: "Your line to the holder on " + a.seat, kind: "work.steer", body: { key: a.key, seat: a.seat } },
+      { label: "Release it (the holder lets go)", kind: "work.release", body: { key: a.key, seat: a.seat }, confirm: "Release the claim on " + a.key + "?" }]; },
     mail: function (a) { return [
       { label: "Open the thread in mail", href: gmail(a.thread) },
       { label: "Done — handled it (one line how)", input: "How it was handled (e.g. answered by phone, filed in Archive/Clients)", kind: "mail.handle", body: { thread: a.thread }, confirm: "Mark " + a.subject + " as handled?" },
