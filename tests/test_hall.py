@@ -514,6 +514,8 @@ class Live(Clean):
             "pr.merge_green": {"items": [dict(pr)]},
             "pr.judge": {"repo": "example/gimle", "number": 7},
             "mail.draft": {"thread": "abcd1234", "subject": "s"},
+            "mail.handle": {"thread": "abcd1234", "how": "answered by phone"},
+            "mail.read": {"thread": "abcd1234"},
             "door.probe": {"id": "board"},
         }
         self.assertEqual(set(table), set(acts.ACTS), "every act in the table, and nothing the table does not know")

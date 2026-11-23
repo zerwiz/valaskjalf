@@ -514,6 +514,30 @@ def pr_judge(body, kick):
 
 
 # ── mail ─────────────────────────────────────────────────────────────────────────────────────────────
+def mail_handle(body, kick):
+    thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
+    how = " ".join(str(body.get("how", "")).split())[:200] or "handled"
+    try:
+        handle = door("mail", "handle.sh")
+    except Refused:
+        raise
+    run(["bash", handle, "done", thread, how], timeout=60)
+    rune("mail-handle", f"thread {thread} handled: {how}")
+    return {"said": f"thread {thread} marked handled — {how}; it leaves 'needs you' and the reason is on record"}
+
+
+def mail_read(body, kick):
+    thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
+    root = doors.ymir_root()
+    reader = os.path.join(root, "bin", "mail", "threads.sh")
+    # threads.sh is read-only; removing the UNREAD label is Gná's door. The arm holder carries it (plan 352 part A).
+    ask = (f"mark mail thread {thread} as read — remove Gmail's UNREAD label and set handled_at in the store. "
+           "Nothing else changes; nothing is sent.")
+    run(["bash", door("agents", "tell.sh"), "--from", "Valaskjálf", "arm", signed(ask)], timeout=60)
+    rune("mail-read", f"asked the arm holder to mark thread {thread} as read")
+    return {"said": f"thread {thread} asked to be marked read — the arm holder removes the UNREAD label and sets handled_at"}
+
+
 def mail_draft(body, kick):
     thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
     text = " ".join(str(body.get("text", "") or "").split())[:1200]
@@ -541,7 +565,7 @@ ACTS = {
     "errand.answer": errand_answer, "errand.close": errand_close,
     "cron.tail": cron_tail, "cron.run": cron_run,
     "pr.merge": pr_merge, "pr.merge_green": pr_merge_green, "pr.judge": pr_judge,
-    "mail.draft": mail_draft,
+    "mail.draft": mail_draft, "mail.handle": mail_handle, "mail.read": mail_read,
     "door.probe": door_probe,
 }
 

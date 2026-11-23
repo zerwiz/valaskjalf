@@ -241,12 +241,15 @@ def read_mail() -> dict:
                                 (t.get("age_days") or 0)))
     for t in threads[:60]:
         lane = t["lane"]
+        handled = bool(t.get("evidence_kind") or t.get("answered_elsewhere"))
         rows.append({"text": redact(f"{t.get('correspondent') or 'someone'} — {t.get('subject') or '(no subject)'}")[:160],
                      "meta": f"{lane.replace('-', ' ')} · {t.get('messages', 0)} msg · last "
-                             f"{t.get('age_days', '?')} d ago" + (" · unread" if t.get("unread") else ""),
-                     "tone": "bronze" if lane == "needs-you" else "",
+                             f"{t.get('age_days', '?')} d ago" + (" · unread" if t.get("unread") else "")
+                             + (" · handled" if handled else ""),
+                     "tone": "bronze" if (lane == "needs-you" and not handled) else "",
                      "act": {"type": "mail", "thread": str(t.get("thread_key", ""))[:40], "lane": lane,
-                             "subject": redact(t.get("subject") or "")[:120]}})
+                             "subject": redact(t.get("subject") or "")[:120],
+                             "handled": handled}})
     return {"number": counts.get("needs-you", 0),
             "unit": f"need you · {counts.get('waiting-on-them', 0)} waiting on them · {counts.get('answered', 0)} answered",
             "rows": rows, "counts": counts,
