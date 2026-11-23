@@ -655,6 +655,7 @@ PANELS: dict[str, dict] = {
     "workers":  {"title": "Workers", "every": 30, "depth": "glance", "sources": ["status", "seats"],
                  "read": with_fallback(read_seats_workers, read_workers, "state/*.status here")},
     "mail":     {"title": "Mail", "every": 120, "depth": "glance", "sources": ["mail"], "read": _wired("read_mail")},
+    "work":     {"title": "Work", "every": 60, "depth": "glance", "sources": ["claims"], "read": _wired("read_work")},
     "prs":      {"title": "Pull requests", "every": 60, "depth": "glance", "sources": [], "read": _wired("read_prs")},
     "drift":    {"title": "Drift", "read": read_drift, "every": 120, "depth": "glance", "sources": ["seats"]},
     "repeats":  {"title": "Repeats", "every": 60, "depth": "section", "sources": ["runes"],
