@@ -221,6 +221,34 @@ def read_refusals() -> dict:
 
 
 # ── mail: Gná's lanes ────────────────────────────────────────────────────────────────────────────────
+def read_work() -> dict:
+    root = doors.ymir_root()
+    if not root:
+        raise DoorError("unconfigured", "GIMLE_YMIR_ROOT — the Ymir runtime that holds bin/agents/claim.sh")
+    door = os.path.join(root, "bin", "agents", "claim.sh")
+    if not os.path.isfile(door):
+        raise DoorError("down", "bin/agents/claim.sh is absent from the Ymir runtime")
+    out = doors.run_door(["bash", door, "list", "--fleet"], timeout=30)
+    rows = []
+    for line in out.splitlines():
+        m = re.match(r'^\s*"([^"]+)","([^"]+)","([^"]+)","([^"]+)","([^"]+)","([^"]+)"\s*$', line)
+        if not m:
+            continue
+        key, role, seat, errand, state, age = m.groups()
+        stale = state in ("stale", "released")
+        rows.append({"text": f"{key} — {role} on {seat}",
+                     "meta": f"errand {errand} · {state}" + (f" · {age} ago" if age and age != "—" else "")
+                             + (" · stale — offered, not stolen" if stale else ""),
+                     "tone": "red" if state == "stale" else "amber" if state == "released" else "",
+                     "act": {"type": "work", "key": key, "role": role, "seat": seat, "state": state}})
+    if not rows:
+        raise DoorError("down", "claim.sh listed no claims")
+    return {"number": len(rows),
+            "unit": f"claims held across the fleet · {sum(1 for r in rows if 'stale' not in r['meta'])} live",
+            "rows": rows,
+            "note": "one claim per task, shared by the fleet (plan 343.12); a stale claim is offered, never stolen"}
+
+
 def read_mail() -> dict:
     root = doors.ymir_root()
     if not root:

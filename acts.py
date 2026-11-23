@@ -514,6 +514,33 @@ def pr_judge(body, kick):
 
 
 # ── mail ─────────────────────────────────────────────────────────────────────────────────────────────
+def work_show(body, kick):
+    key = want(body, "key", re.compile(r"^[A-Za-z0-9._:/#-]{4,80}$"), "the claim key")
+    root = doors.ymir_root()
+    out = run(["bash", door("agents", "claim.sh"), "show", key], timeout=30)
+    rune("work-show", f"read the claim on {key}")
+    return {"said": out.strip() or f"no claim on {key}"}
+
+
+def work_steer(body, kick):
+    key = want(body, "key", re.compile(r"^[A-Za-z0-9._:/#-]{4,80}$"), "the claim key")
+    seat = want(body, "seat", re.compile(r"^[A-Za-z0-9_-]{2,40}$"), "the holder's seat")
+    text = " ".join(str(body.get("text", "")).split())[:400]
+    ask = f"steer errand on {key}: {text}" if text else f"steer the holder of {key}"
+    run(["bash", door("agents", "tell.sh"), "--from", "Valaskjálf", seat, signed(ask)], timeout=60)
+    rune("work-steer", f"steered the holder of {key} on {seat}")
+    return {"said": f"one line sent to the holder of {key} on {seat}"}
+
+
+def work_release(body, kick):
+    key = want(body, "key", re.compile(r"^[A-Za-z0-9._:/#-]{4,80}$"), "the claim key")
+    seat = want(body, "seat", re.compile(r"^[A-Za-z0-9_-]{2,40}$"), "the holder's seat")
+    root = doors.ymir_root()
+    run(["bash", door("agents", "claim.sh"), "release", key], timeout=30)
+    rune("work-release", f"released the claim on {key} (by {seat})")
+    return {"said": f"the claim on {key} is released — the task is open again"}
+
+
 def mail_handle(body, kick):
     thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
     how = " ".join(str(body.get("how", "")).split())[:200] or "handled"
@@ -566,6 +593,7 @@ ACTS = {
     "cron.tail": cron_tail, "cron.run": cron_run,
     "pr.merge": pr_merge, "pr.merge_green": pr_merge_green, "pr.judge": pr_judge,
     "mail.draft": mail_draft, "mail.handle": mail_handle, "mail.read": mail_read,
+    "work.show": work_show, "work.steer": work_steer, "work.release": work_release,
     "door.probe": door_probe,
 }
 
