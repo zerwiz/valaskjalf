@@ -48,6 +48,7 @@ kbd{font-family:var(--f-mono);font-size:10px;border:1px solid var(--line-2);bord
 .rail-item .ico svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6}
 .rail-item .count{margin-left:auto;font-size:11px;letter-spacing:0;color:var(--bone-faint)}
 .rail-item .count.bronze{color:var(--bronze)}
+.rail-item .count.red{color:var(--red)}
 .rail-foot{border-top:1px solid var(--line);padding:8px}
 .rail-collapse{position:relative;display:flex;align-items:center;gap:10px;width:100%;min-height:var(--touch);padding:8px 12px;border:0;
   background:none;border-radius:8px;color:var(--bone-faint);font-family:var(--f-mono);font-size:11px;cursor:pointer;text-align:left}

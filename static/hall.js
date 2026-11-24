@@ -201,16 +201,18 @@
     Object.keys(g.panels).forEach(function (id) { n[g.panels[id].state]++; });
     $("top-meta").innerHTML = '<span class="road-dot ' + esc(state.road) + '" title="how the page hears the hall"></span>' +
       esc(state.road === "stream" ? "live stream" : state.road === "poll" ? "polling every 15 s (stream shut)" : "connecting…") +
-      '<span class="counts"> · ' + n.live + " live · " + n.cached + " cached · " + n.down + " down · " + n.unconfigured + " not set</span>";
+      '<span class="counts" title="the state of the hall\'s panels, not of the doors"> · panels: ' + n.live + " live · " + n.cached + " cached · " + n.down + " down · " + n.unconfigured + " not set</span>";
   }
   function drawCounts() {
     var g = state.glance; if (!g) return;
     var P = g.panels;
     var needs = (P.workers.rows || []).filter(function (r) { return r.tone === "bronze"; }).length;
     setCount("status", needs || "", needs ? "bronze" : "");
-    setCount("council", g.council && g.council.count != null ? g.council.count : "", "");
+    /* The rail counts what waits on him. The council's badge is its unanswered asks, never its line total (that
+       read 44 on 2026-11-25 and looked like 44 things owed); the line total stays in the room's own header. */
+    setCount("council", g.council && g.council.open_asks ? g.council.open_asks : "", "bronze");
     function num(id, tone) { var p = P[id]; setCount(id === "now" ? "alarms" : id === "prs" ? "work" : id === "unwired" ? "doors" : id, p && (p.state === "live" || p.state === "cached") && p.number ? p.number : "", tone || ""); }
-    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons"); num("board"); num("unwired", "bronze");
+    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons", "red"); num("board"); num("unwired", "bronze");
   }
   function setCount(sec, value, tone) {
     var el = document.querySelector('[data-count="' + sec + '"]'); if (!el) return;
