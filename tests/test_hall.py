@@ -443,6 +443,63 @@ class Live(Clean):
                                  "event": "hall.unack", "message": f"key={key} undone"}) + "\n")
         self.assertEqual(wires.read_now()["number"], 1, "the undo is one more Rune, and it rings again")
 
+    def test_a_pr_notice_is_not_a_loud_alarm(self):
+        """2026-11-25: 37 of 39 'loud alarms' were the PR watcher's notices. They stay out of Now and Repeats."""
+        import wires
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(self.runes, "a") as fh:
+            for i, words in enumerate(["• new PR #12 by ada: a title — CI blocked, open 0h",
+                                       "• PR #12 still open after 2h: a title — CI blocked",
+                                       "• PR #11 left the queue (merged or closed): another"] * 3):
+                fh.write(json.dumps({"timestamp": stamp, "actor": "engine", "event": "notify",
+                                     "message": f"[host-a · engine/HIGH] {words}"}) + "\n")
+        now = wires.read_now()
+        self.assertEqual(now["number"], 1, "only the hound's alarm is loud; the PR notices are news")
+        self.assertIn("pull-request notices are left to the Work panel", now["note"])
+        self.assertFalse(any("PR #" in r["text"] for r in wires.read_repeats()["rows"]))
+        self.assertTrue(wires.is_pr_notice("[host-a · engine/HIGH] • PR #3 still open after 9h: x"))
+        self.assertFalse(wires.is_pr_notice("[host-a · cron/HIGH] job failed (rc=1): a PR #3 job"))
+
+    def test_crons_counts_what_fails_on_the_house_clock(self):
+        """2026-11-25: the rail read 147 — the same 49 jobs counted on three seats. It counts failures now, on the
+        heart's clock only; a worker seat's stopped clock is not a fault."""
+        import wires
+        os.makedirs(os.path.join(self.home, "hodd", "data"), exist_ok=True)
+        with open(os.path.join(self.home, "hodd", "data", "fleet.json"), "w") as fh:
+            json.dump({"hosts": {"host-a": {"roles": ["heart"]}, "host-b": {"roles": ["dev"]}}}, fh)
+        ep = time.time() - 600
+        seats = [
+            {"machine": "host-a", "answer": "live", "doc": {"cron": {"state": "running", "jobs": 49, "invalid": 1, "last": [
+                {"job": "a.sh", "epoch": ep - 60, "mark": "said failed"}, {"job": "a.sh", "epoch": ep, "mark": ""},
+                {"job": "b.sh", "epoch": ep, "mark": "said failed"}]}}},
+            {"machine": "host-b", "answer": "live", "doc": {"cron": {"state": "stopped", "jobs": 49, "last": [
+                {"job": "c.sh", "epoch": ep, "mark": "said failed"}]}}},
+        ]
+        saved = doors.COLLECTOR.read
+        doors.COLLECTOR.read = lambda: {"seats": seats}
+        self.addCleanup(setattr, doors.COLLECTOR, "read", saved)
+        out = wires.read_crons_fleet()
+        self.assertEqual(out["number"], 2, "b.sh failing + one unreadable line; a.sh recovered; host-b is a worker")
+        self.assertIn("49 jobs declared on it", out["unit"])
+        worker = next(r for r in out["rows"] if r["text"].startswith("host-b"))
+        self.assertEqual(worker["tone"], "", "a worker seat's stopped clock is quiet")
+        seats[0]["doc"]["cron"]["state"] = "stopped"
+        self.assertEqual(wires.read_crons_fleet()["number"], 3, "a stopped house clock is itself a failure")
+
+    def test_a_door_refused_at_the_edge_is_not_answering(self):
+        """2026-11-25: the edge answered 403 to the library's default agent, so every door read 'answering'."""
+        import io
+        import urllib.error
+        import wires
+        self.assertNotIn("urllib", wires.PROBE_AGENT.lower(), "the probe names itself")
+        edge = urllib.error.HTTPError("https://example.org/", 403, "Forbidden", {"cf-mitigated": "challenge"},
+                                      io.BytesIO(b""))
+        self.assertTrue(wires.edge_refused(edge))
+        coded = urllib.error.HTTPError("https://example.org/", 403, "Forbidden", {}, io.BytesIO(b"error code: 1010"))
+        self.assertTrue(wires.edge_refused(coded))
+        app = urllib.error.HTTPError("https://example.org/", 403, "Forbidden", {}, io.BytesIO(b"sign in first"))
+        self.assertFalse(wires.edge_refused(app), "a 403 from the service itself is its own door")
+
     def test_every_act_writes_a_rune(self):
         """Table-driven over every kind in acts.ACTS: each act that hands, changes or merges something writes exactly
         one Rune and answers 200; each read writes none. A kind added to ACTS without a row here fails this test."""
