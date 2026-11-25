@@ -1,0 +1,11 @@
+path	reason
+apps/valaskjalf/AUDIT.md	leak audit: a home shelf written with the $YMIR_HOME variable
+apps/valaskjalf/README.md	leak audit: home paths written with $YMIR_HOME and $HOME
+apps/valaskjalf/doors.py	leak audit: defaults built from the user's home; macOS home redacted; messages name $YMIR_HOME
+apps/valaskjalf/room-sync.sh	leak audit: comments name $YMIR_HOME and $HOME
+apps/valaskjalf/seatdoor.py	leak audit: defaults built from the user's home; macOS home redacted
+apps/valaskjalf/server.py	history cut: two seat names replaced by fixture names; leak audit: $YMIR_HOME in lines to seats
+apps/valaskjalf/static/hall.js	history cut: a client's name replaced in the Done example; leak audit: $YMIR_HOME
+apps/valaskjalf/tests/test_hall.py	history cut: a machine name and private test addresses replaced; leak audit: the home-path fake assembled at run time
+apps/valaskjalf/tests/test_room_door.py	history cut: a seat name and a machine name replaced by fixture names
+apps/valaskjalf/wires.py	leak audit: a vault file name left a docstring; $YMIR_HOME in messages
