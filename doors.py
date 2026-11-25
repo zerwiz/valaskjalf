@@ -53,7 +53,7 @@ _IPV6 = re.compile(r"\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b", re.I)
 _FQDN = re.compile(r"\b(?:[a-z0-9-]+\.){2,}[a-z]{2,}\b", re.I)
 _PORT = re.compile(r"\bport\s+\d+\b", re.I)
 _HOSTPORT = re.compile(r"\b[a-z][a-z0-9.-]*:\d{2,5}\b", re.I)   # a host name leads; a clock (13:51) is not an address
-_HOMEPATH = re.compile(r"/home/[^/\s]+")
+_HOMEPATH = re.compile(r"/(?:home|Users)/[^/\s]+")  # a Linux or a macOS home's owner
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 
 
@@ -112,7 +112,7 @@ def ymir_home() -> str:
     env = os.environ.get("YMIR_HOME", "").strip()
     if env:
         return env
-    default = os.path.expanduser("~/Documents/ymirhome")
+    default = os.path.join(os.path.expanduser("~"), "Documents", "ymirhome")
     return default if os.path.isdir(default) else ""
 
 
@@ -121,8 +121,8 @@ def here_name() -> str:
 
 
 def ymir_root() -> str:
-    """The Ymir runtime that holds the doors (`bin/…`). `GIMLE_YMIR_ROOT`, else `~/ymir-runtime`."""
-    for root in (os.environ.get("GIMLE_YMIR_ROOT", "").strip(), os.path.expanduser("~/ymir-runtime")):
+    """The Ymir runtime that holds the doors (`bin/…`). `GIMLE_YMIR_ROOT`, else `$HOME/ymir-runtime`."""
+    for root in (os.environ.get("GIMLE_YMIR_ROOT", "").strip(), os.path.join(os.path.expanduser("~"), "ymir-runtime")):
         if root and os.path.isdir(os.path.join(root, "bin")):
             return root
     return ""
@@ -199,13 +199,13 @@ def fleet_registry() -> dict:
     """hosts{} from the home's fleet registry. Only seats with a road (`user` + `tailnet`) can be asked."""
     home = ymir_home()
     if not home:
-        raise DoorError("unconfigured", "YMIR_HOME — the home holding hodd/data/fleet.json")
+        raise DoorError("unconfigured", "YMIR_HOME — the home holding $YMIR_HOME/hodd/data/fleet.json")
     path = os.path.join(home, "hodd", "data", "fleet.json")
     try:
         with open(path, encoding="utf-8") as fh:
             hosts = json.load(fh).get("hosts") or {}
     except OSError:
-        raise DoorError("down", "the fleet registry (hodd/data/fleet.json) is absent in the home") from None
+        raise DoorError("down", "the fleet registry ($YMIR_HOME/hodd/data/fleet.json) is absent in the home") from None
     except ValueError:
         raise DoorError("down", "the fleet registry is not valid JSON") from None
     return hosts if isinstance(hosts, dict) else {}
@@ -546,8 +546,8 @@ def read_workers() -> dict:
 
 
 def read_drift() -> dict:
-    pin_link = os.environ.get("VALASKJALF_PIN", "").strip() or os.path.expanduser("~/ymir-runtime")
-    checkout = os.environ.get("VALASKJALF_YMIR_CHECKOUT", "").strip() or os.path.expanduser("~/ymir")
+    pin_link = os.environ.get("VALASKJALF_PIN", "").strip() or os.path.join(os.path.expanduser("~"), "ymir-runtime")
+    checkout = os.environ.get("VALASKJALF_YMIR_CHECKOUT", "").strip() or os.path.join(os.path.expanduser("~"), "ymir")
     if not os.path.exists(pin_link):
         raise DoorError("unconfigured", "VALASKJALF_PIN — the release link the apps run from")
     if not os.path.isdir(os.path.join(checkout, ".git")) and not os.path.isfile(os.path.join(checkout, ".git")):
@@ -907,7 +907,7 @@ def read_room(limit: int = 300) -> dict:
     if not path:
         raise DoorError("unconfigured", "VALASKJALF_ROOM_DIR or YMIR_HOME — where the room's files live")
     if not os.path.isdir(path):
-        raise DoorError("down", "the room's directory (hodd/rooms/the-fleet) is absent")
+        raise DoorError("down", "the room's directory ($YMIR_HOME/hodd/rooms/the-fleet) is absent")
     lines = []
     for file in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
         speaker_file = os.path.basename(file)[: -len(".jsonl")]

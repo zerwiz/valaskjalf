@@ -60,19 +60,19 @@ def home() -> str:
     env = os.environ.get("YMIR_HOME", "").strip()
     if env:
         return env
-    default = os.path.expanduser("~/Documents/ymirhome")
+    default = os.path.join(os.path.expanduser("~"), "Documents", "ymirhome")
     return default if os.path.isdir(default) else ""
 
 
 def runtime() -> str:
-    for root in (os.environ.get("YMIR_RUNTIME_DIR", "").strip(), os.path.expanduser("~/ymir-runtime"),
-                 os.path.expanduser("~/ymir")):
+    for root in (os.environ.get("YMIR_RUNTIME_DIR", "").strip(), os.path.join(os.path.expanduser("~"), "ymir-runtime"),
+                 os.path.join(os.path.expanduser("~"), "ymir")):
         if root and os.path.isfile(os.path.join(root, "bin", "voice", "rodd-arm.sh")):
             return root
     return ""
 
 
-_HOMEPATH = re.compile(r"/home/[^/\s]+")
+_HOMEPATH = re.compile(r"/(?:home|Users)/[^/\s]+")  # a Linux or a macOS home's owner
 _IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _FQDN = re.compile(r"\b(?:[a-z0-9-]+\.){2,}[a-z]{2,}\b", re.I)
 

@@ -80,7 +80,7 @@ https://<the suite>/valaskjalf <out-dir> <identity>`. Delete the file afterwards
 
 ### 3a · Reading the other seats (the collector)
 
-The fleet and workers panels ask **every seat** with a road in the fleet registry (`hodd/data/fleet.json`:
+The fleet and workers panels ask **every seat** with a road in the fleet registry (`$YMIR_HOME/hodd/data/fleet.json`:
 `user` and `tailnet`). The seat on which the hall runs is read in-process; every other seat is asked over ssh with
 fixed arguments — `ssh -o BatchMode=yes <user>@<tailnet> python3 -` — and `apps/valaskjalf/seatdoor.py` handed on
 stdin, so a seat needs Python 3 and its own Ymir runtime, and no Gimlé checkout. The door only reads.

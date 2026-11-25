@@ -83,7 +83,7 @@ clause in the morning sentence. The hall stops nothing; it names the queue.
 ## The seat door and the collector
 
 `seatdoor.py` runs on the seat it reports, reads only that seat's doors, writes nothing, and prints one JSON line.
-The collector asks every seat in `hodd/data/fleet.json` that has a road. It reads its own seat in-process, and
+The collector asks every seat in `$YMIR_HOME/hodd/data/fleet.json` that has a road. It reads its own seat in-process, and
 every other seat by `ssh -o BatchMode=yes <user>@<tailnet> python3 -`, with the door handed on stdin. A seat that
 does not answer keeps its last answer, marked silent with its age.
 
@@ -102,7 +102,7 @@ does not answer keeps its last answer, marked silent with its age.
 | Refusals | the Runes: `gate-refused`, and notify lines that say *refused* | 24 h |
 | Doors | `bin/fleet/public-surfaces.py --json`, each door probed live | answering · listening but unrouted · configured but stale · absent; the address is never shown |
 | His board | Plane, `PLANE_API_BASE` + `PLANE_API_TOKEN` by reference, his place `VALASKJALF_BOARD_PLACE` | open cards, grouped by label |
-| The room | `hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
+| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
 
 ### The seam the collector plugs into
 
@@ -126,9 +126,9 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_OPERATOR_NAME` | the identity | the name the morning sentence uses |
 | `VALASKJALF_PORT` · `VALASKJALF_BIND` | `8495` · `127.0.0.1` | loopback only; a wider bind is refused unless `VALASKJALF_ALLOW_WIDE_BIND=1` |
 | `VALASKJALF_STATE` | `~/.local/state/valaskjalf` | the cache of last good answers, and nothing else |
-| `YMIR_HOME` | `~/Documents/ymirhome` when it exists | the operator's home (wake queue, status files, room) |
-| `GIMLE_YMIR_ROOT` | `~/ymir-runtime` | the Ymir runtime holding the doors |
-| `VALASKJALF_PIN` · `VALASKJALF_YMIR_CHECKOUT` | `~/ymir-runtime` · `~/ymir` | the release link and the checkout that drift is counted in |
+| `YMIR_HOME` | `$HOME/Documents/ymirhome` when it exists | the operator's home (wake queue, status files, room) |
+| `GIMLE_YMIR_ROOT` | `$HOME/ymir-runtime` | the Ymir runtime holding the doors |
+| `VALASKJALF_PIN` · `VALASKJALF_YMIR_CHECKOUT` | `$HOME/ymir-runtime` · `$HOME/ymir` | the release link and the checkout that drift is counted in |
 | `VALASKJALF_ROOM_DIR` | `<home>/hodd/rooms/the-fleet` | where the council's files are read |
 | `VALASKJALF_ROOM_DOOR` | (none) | a room writer door: it receives his line as JSON on stdin (it wins over the file road) |
 | `VALASKJALF_ROOM_SPEAKER` | (none) | his own file in the room (`<name>.jsonl`); the hall is its one writer, and each `@mention` is handed to that seat's arm holder |

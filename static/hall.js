@@ -294,7 +294,7 @@
       { label: "Silence this key for 1 hour", key: "s", kind: "alarm.silence", body: { key: a.key, hours: 1, text: r.text }, hide: a.key },
       { label: "Silence this key for 1 day", kind: "alarm.silence", body: { key: a.key, hours: 24, text: r.text }, hide: a.key },
       { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: r.meta } },
-      { label: "Open the source (the Runes line)", show: "The source: the Runes ledger (hodd/memory/runes_audit.md), carved by " + (a.actor || "?") + ".\n\n" + r.text + "\n\n" + r.meta }]; },
+      { label: "Open the source (the Runes line)", show: "The source: the Runes ledger ($YMIR_HOME/hodd/memory/runes_audit.md), carved by " + (a.actor || "?") + ".\n\n" + r.text + "\n\n" + r.meta }]; },
     wake: function (a, r) { return [
       { label: "Acknowledge (leave the queue as it is; hide it here)", key: "a", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
       { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: "a wake in the queue: " + r.meta } },

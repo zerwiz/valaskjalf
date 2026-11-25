@@ -325,7 +325,7 @@ def mention_machines(mentions: list[str]) -> dict:
                 seats[fold(a["machine"])] = a["machine"]
                 if a.get("seat"):
                     seats[fold(a["seat"])] = a["machine"]
-    # the roster (hodd/identity/seats.yaml): each seat's primary and machine agent name its machine — @bo, @cy
+    # the roster ($YMIR_HOME/hodd/identity/seats.yaml): each seat's primary and machine agent name its machine — @bo, @cy
     try:
         import yaml  # noqa: PLC0415
         roster = yaml.safe_load(open(os.path.join(doors.ymir_home(), "hodd", "identity", "seats.yaml"), encoding="utf-8")) or {}
@@ -384,11 +384,11 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
             continue
         try:
             aid = (re.search(r"\[ask (ask-[0-9TZ]+-[0-9a-f]+)\]", text) or [None, ""])[1]
-            reply = (f" — RECEIPT owed (plan 350 B): append one line to hodd/rooms/the-fleet/<your-seat>.jsonl — "
+            reply = (f" — RECEIPT owed (plan 350 B): append one line to $YMIR_HOME/hodd/rooms/the-fleet/<your-seat>.jsonl — "
                      f'{{"ts":"<now Z>","from":"<your-seat>","text":"answers {aid}: RECEIVED — <what you will do>"}}'
                      " — then ship it with bin/vault/home-sync.sh ship") if aid else \
                     " — answer in the room"
-            body = f"you were named in the council (hodd/rooms/the-fleet): {text[:600]}" + reply
+            body = f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}" + reply
             acts.arm_send(machine, body)
             woke.append(f"@{name}")
         except acts.Refused as exc:

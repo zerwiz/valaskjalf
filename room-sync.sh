@@ -3,14 +3,14 @@
 #
 # The heart writes append-only logs into the home (the Telegram log, the daily log) and leaves them uncommitted. When
 # another machine pushes the same file, `home-sync.sh` refuses to merge, and the Allfather's room line stays here
-# ("NOT carried yet"). For APPEND-ONLY files only (*.jsonl, hodd/memory/daily/*.md) this door keeps both sides:
+# ("NOT carried yet"). For APPEND-ONLY files only (*.jsonl, $YMIR_HOME/hodd/memory/daily/*.md) this door keeps both sides:
 # it sets this machine's copy aside, takes origin's, and appends back every line origin does not have — nothing is lost,
 # nothing is rewritten (RULES/06). Any other overlapping file is left alone and the door says so.
 #
 #   room-sync.sh ship [<extra home path>…]   carry the room (and the healed logs), then push
 #   room-sync.sh pull                        only bring the home current (the room's 2-minute timer)
 # Config: YMIR_HOME (required) · VALASKJALF_ROOM_SPEAKER (the room file to ship; default allfather) ·
-#         YMIR_ROOT (the runtime holding bin/vault/home-sync.sh; default ~/ymir-runtime).
+#         YMIR_ROOT (the runtime holding bin/vault/home-sync.sh; default $HOME/ymir-runtime).
 set -u
 H=${YMIR_HOME:?YMIR_HOME — the home to carry}
 SYNC=${YMIR_ROOT:-$HOME/ymir-runtime}/bin/vault/home-sync.sh

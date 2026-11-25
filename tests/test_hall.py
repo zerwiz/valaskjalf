@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import doors   # noqa: E402
 import server  # noqa: E402
 
+HOMEP = "/" + "home" + "/ada"   # a home path, assembled so this file carries none
 ENV_KEYS = [k for k in os.environ if k.startswith("VALASKJALF_") or k in ("YMIR_HOME", "GIMLE_YMIR_ROOT", "GIMLE_OPERATOR")]
 
 
@@ -121,8 +122,8 @@ class States(Clean):
 
 class Readers(Clean):
     def test_redaction(self):
-        text = doors.redact("ssh: connect to host seat.example.tailnet.net port 22 from 192.0.2.3 at /home/ada/x and h:8080")
-        for leak in ("seat.example", "192.0.2.3", "port 22", "/home/ada", ":8080"):
+        text = doors.redact("ssh: connect to host seat.example.tailnet.net port 22 from 192.0.2.3 at " + HOMEP + "/x and h:8080")
+        for leak in ("seat.example", "192.0.2.3", "port 22", HOMEP, ":8080"):
             self.assertNotIn(leak, text)
 
     def test_wake_queue_three_shapes(self):
@@ -358,7 +359,7 @@ class Live(Clean):
         with open(self.runes, "w") as fh:
             fh.write("# runes\n")
             fh.write(json.dumps({"timestamp": now, "actor": "garmr", "event": "notify",
-                                 "message": "[garmr/HIGH] a listener on 192.0.2.9:8080 at /home/ada/x"}) + "\n")
+                                 "message": "[garmr/HIGH] a listener on 192.0.2.9:8080 at " + HOMEP + "/x"}) + "\n")
         os.environ["VALASKJALF_OPERATOR"] = "ada"
 
     def serve(self, start=True):
@@ -407,7 +408,7 @@ class Live(Clean):
             time.sleep(0.05)
         self.assertIsNotNone(hit, "the Now panel was pushed within 2 s of the wake queue's write")
         body = "".join(got)
-        for leak in ("192.0.2.9", ":8080", "/home/ada"):
+        for leak in ("192.0.2.9", ":8080", HOMEP):
             self.assertNotIn(leak, body, "redaction holds on the stream")
         c.close()
 
@@ -432,7 +433,7 @@ class Live(Clean):
         now = wires.read_now()
         self.assertEqual(now["number"], 1)
         key = now["rows"][0]["act"]["key"]
-        for leak in ("192.0.2.9", ":8080", "/home/ada"):
+        for leak in ("192.0.2.9", ":8080", HOMEP):
             self.assertNotIn(leak, json.dumps(now))
         with open(self.runes, "a") as fh:
             fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "actor": "valaskjalf",

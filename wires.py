@@ -43,7 +43,7 @@ ALLOWED_SECRETS = ("PLANE_API_TOKEN", "PLANE_API_BASE")
 
 def secret(name: str) -> str:
     """A secret by NAME: the environment first, else the declared secrets door (VALASKJALF_SECRETS_DOOR, e.g. the
-    vault's `hodd.sh emit secrets/platform.env`), read at most every 10 min and kept in memory only. Only the keys in
+    vault's emit door for the platform's keys), read at most every 10 min and kept in memory only. Only the keys in
     ALLOWED_SECRETS are kept; every other line the door prints is dropped on the floor."""
     if os.environ.get(name, "").strip():
         return os.environ[name].strip()
@@ -71,10 +71,10 @@ def secret(name: str) -> str:
 def runes_path() -> str:
     home = doors.ymir_home()
     if not home:
-        raise DoorError("unconfigured", "YMIR_HOME — the home holding hodd/memory/runes_audit.md")
+        raise DoorError("unconfigured", "YMIR_HOME — the home holding $YMIR_HOME/hodd/memory/runes_audit.md")
     path = os.path.join(home, "hodd", "memory", "runes_audit.md")
     if not os.path.isfile(path):
-        raise DoorError("down", "the Runes ledger (hodd/memory/runes_audit.md) is absent in the home")
+        raise DoorError("down", "the Runes ledger ($YMIR_HOME/hodd/memory/runes_audit.md) is absent in the home")
     return path
 
 
