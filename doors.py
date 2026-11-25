@@ -151,17 +151,11 @@ def run_door(argv: list[str], timeout: float, cwd: str | None = None) -> str:
 ACT_TYPES = {"alarm", "wake", "seat", "errand", "cron", "pr", "mail", "card", "door", "drift", "panel"}
 
 
-def json_door(env_key: str, timeout: float = 20) -> dict:
-    """A panel served by a declared JSON door (`VALASKJALF_DOOR_<ID>`)."""
-    line = os.environ.get(env_key, "").strip()
-    argv = shlex.split(line)
-    out = run_door(argv, timeout)
-    try:
-        doc = json.loads(out)
-    except ValueError:
-        raise DoorError("down", f"{os.path.basename(argv[0])} answered, but not with JSON") from None
+def clean_door(doc, source: str) -> dict:
+    """A door's JSON answer made safe for the page: every row redacted, its tone and act checked. One cleaner for
+    every door that answers in this shape — a declared `VALASKJALF_DOOR_<ID>` and the watchtower's own doors alike."""
     if not isinstance(doc, dict) or not isinstance(doc.get("rows", []), list):
-        raise DoorError("down", f"{os.path.basename(argv[0])} answered JSON without a rows list")
+        raise DoorError("down", f"{source} answered JSON without a rows list")
     rows = []
     for r in doc.get("rows", []):
         if not isinstance(r, dict):
@@ -177,10 +171,24 @@ def json_door(env_key: str, timeout: float = 20) -> dict:
         rows.append(row)
     number = doc.get("number")
     out = {"number": number if isinstance(number, int) else len(rows),
-           "unit": str(doc.get("unit", "")), "rows": rows, "note": f"read from {env_key}"}
+           "unit": str(doc.get("unit", "")), "rows": rows, "note": f"read from {source}"}
     if isinstance(doc.get("counts"), dict):
         out["counts"] = {str(k): v for k, v in doc["counts"].items() if isinstance(v, int)}
     return out
+
+
+def json_door(env_key: str, timeout: float = 20) -> dict:
+    """A panel served by a declared JSON door (`VALASKJALF_DOOR_<ID>`)."""
+    line = os.environ.get(env_key, "").strip()
+    argv = shlex.split(line)
+    out = run_door(argv, timeout)
+    try:
+        doc = json.loads(out)
+    except ValueError:
+        raise DoorError("down", f"{os.path.basename(argv[0])} answered, but not with JSON") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("rows", []), list):
+        raise DoorError("down", f"{os.path.basename(argv[0])} answered JSON without a rows list")
+    return clean_door(doc, env_key)
 
 
 # ── The collector: every seat's door, asked over the road the fleet already has ──────────────────────
@@ -686,6 +694,7 @@ PANELS: dict[str, dict] = {
     "refusals": {"title": "Refusals", "every": 60, "depth": "section", "sources": ["runes"],
                  "read": _wired("read_refusals")},
     "unwired":  {"title": "Doors", "every": 300, "depth": "section", "sources": [], "read": _wired("read_doors")},
+    "services": {"title": "Services", "every": 60, "depth": "section", "sources": [], "read": _wired("read_services")},
     "crons":    {"title": "Crons", "every": 120, "depth": "section", "sources": ["seats"],
                  "read": _local_crons_fallback},
     "board":    {"title": "His board", "every": 120, "depth": "section", "sources": [], "read": _wired("read_board")},

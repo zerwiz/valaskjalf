@@ -27,7 +27,8 @@
     crons: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     work: '<path d="M4 20l6-6M14 4l6 6-8 8-6-6z"/>',
     vexa: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
-    doors: '<rect x="5" y="3" width="14" height="18" rx="1"/><circle cx="15" cy="12" r="1"/>'
+    doors: '<rect x="5" y="3" width="14" height="18" rx="1"/><circle cx="15" cy="12" r="1"/>',
+    services: '<rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>'
   };
   var SECTIONS = [
     { id: "status", label: "Status", tip: "Status — the glance (g g)", route: "glance", key: "g" },
@@ -43,8 +44,10 @@
       intro: "What each seat's clock runs. Click a clock for its log, a job to ask its seat to run it now." },
     { id: "work", label: "Work", tip: "Work — PRs, errands, drift (g w)", route: "section/work", panels: ["prs", "workers", "drift"], key: "w",
       intro: "Open pull requests and their gates, every errand and whether it landed, and how far the pin has drifted." },
+    { id: "services", label: "Services", tip: "Services — everything the house runs (g v)", route: "section/services", panels: ["services"], key: "v",
+      intro: "Every service and container, judged on its own machine by the watchtower (Himinbjörg): up · down · restarting · failed · off. Red first." },
     { id: "doors", label: "Doors", tip: "Doors — what is wired (g d)", route: "section/doors", panels: ["unwired"], key: "d",
-      intro: "Every door in the services register, probed: answering · listening but unrouted · configured but stale · absent." }
+      intro: "Every door in the services register, probed: answering · listening but unrouted · configured but stale · absent. Then every Cloudflare tunnel: connected or dead, and whether anything answers behind it." }
   ];
   var GLANCE = ["fleet", "now", "workers", "mail", "work", "vexa", "prs", "drift"];
   var VISIBLE_ROWS = 4;   // what a glance panel holds whole; the rest open in the side sheet
@@ -210,7 +213,7 @@
     setCount("status", needs || "", needs ? "bronze" : "");
     setCount("council", g.council && g.council.count != null ? g.council.count : "", "");
     function num(id, tone) { var p = P[id]; setCount(id === "now" ? "alarms" : id === "prs" ? "work" : id === "unwired" ? "doors" : id, p && (p.state === "live" || p.state === "cached") && p.number ? p.number : "", tone || ""); }
-    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons"); num("board"); num("unwired", "bronze");
+    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons"); num("board"); num("unwired", "bronze"); num("services", "bronze");
   }
   function setCount(sec, value, tone) {
     var el = document.querySelector('[data-count="' + sec + '"]'); if (!el) return;
