@@ -1,6 +1,6 @@
 // shots.mjs — prove the hall's layout at the three sizes, by screenshot and by measurement.
 //
-//   node apps/valaskjalf/tests/shots.mjs <base-url> <out-dir> <identity> [--states]
+//   node tests/shots.mjs <base-url> <out-dir> <identity> [--states]
 //
 // For each size it opens the real page with the identity the gate would pass (Remote-User), takes the
 // screenshots, and measures what the brief demands:

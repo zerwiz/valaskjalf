@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_hall.py — Valaskjálf's doors and gate, proved by command.
 
-    python3 apps/valaskjalf/tests/test_hall.py
+    python3 tests/test_hall.py
 
   1 · the four states: live · cached (with its age) · down (naming the road) · unconfigured (naming the value)
   2 · a failed door is never a zero

@@ -1,0 +1,19 @@
+# app.yaml — the app contract (Ymir's split, plan 01 §3; this app, Ymir's plan 371).
+name: valaskjalf
+title: Valaskjálf — the fleet's command hall
+kind: service                  # one small server and a static page; it is opened behind a gate, never alone
+ports: [8495]                  # loopback only (VALASKJALF_PORT); a wider bind is refused
+units: [valaskjalf.service]    # the operator seats it from valaskjalf.service.example; install never starts it
+launchers: []
+icons: []
+state_dir: ${XDG_STATE_HOME:-~/.local/state}/valaskjalf
+config_dir: ${XDG_CONFIG_HOME:-~/.config}/valaskjalf
+ymir:
+  min_version: ""
+  doors:                       # read from the Ymir runtime (GIMLE_YMIR_ROOT), never copied here
+    - bin/fleet/arm-send.sh
+    - bin/fleet/public-surfaces.py
+    - bin/time/nornir-cron-start.sh
+    - bin/mail/threads.sh
+  packages: []                 # Python 3.10+ standard library only
+history: "cut from the suite's repository (apps/valaskjalf) with git filter-repo, 2026-11-25; audited before the first push"

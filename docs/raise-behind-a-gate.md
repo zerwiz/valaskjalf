@@ -10,12 +10,13 @@ identity. Every step ends with a line that proves it worked.
 ## What it needs
 
 - Python 3.10 or newer (standard library only).
-- A checkout of this repository on the host, and the operator's home synced there.
-- The gate and the proxy already serving the suite (`runbooks/install.md`).
+- The hall installed by Ymir on the host (`bin/apps/apps.sh install valaskjalf`, into
+  `~/.local/share/ymir-apps/valaskjalf/current`), and the operator's home synced there.
+- The gate and the proxy already serving the suite (the suite's own install runbook).
 
 ## 1 · Write the environment file
 
-Create `~/.config/valaskjalf/valaskjalf.env` from these key names. Fill the values on the host; never in git.
+The install wrote `~/.config/valaskjalf/valaskjalf.env` with the key names (`valaskjalf.env.example`). Fill at least these. Fill the values on the host; never in git.
 
 ```
 VALASKJALF_OPERATOR=<the operator's identity, as the gate names him>
@@ -29,7 +30,7 @@ GIMLE_YMIR_ROOT=<the Ymir runtime on this host>
 ## 2 · Install and start the unit
 
 ```
-cp apps/valaskjalf/valaskjalf.service.example ~/.config/systemd/user/valaskjalf.service
+cp ~/.local/share/ymir-apps/valaskjalf/current/valaskjalf.service.example ~/.config/systemd/user/valaskjalf.service
 systemctl --user daemon-reload
 systemctl --user enable --now valaskjalf
 ```
@@ -75,23 +76,23 @@ restart).
 - signed in as anyone else, the hall answers `403 this hall is not yours to enter`.
 
 The layout proof can walk the real gate: put a signed-in session cookie (`gimle_session=<value>`) in a file
-readable only by you, and run `SHOTS_COOKIE_FILE=<that file> node apps/valaskjalf/tests/shots.mjs
+readable only by you, and run `SHOTS_COOKIE_FILE=<that file> node tests/shots.mjs
 https://<the suite>/valaskjalf <out-dir> <identity>`. Delete the file afterwards.
 
 ### 3a · Reading the other seats (the collector)
 
 The fleet and workers panels ask **every seat** with a road in the fleet registry (`$YMIR_HOME/hodd/data/fleet.json`:
 `user` and `tailnet`). The seat on which the hall runs is read in-process; every other seat is asked over ssh with
-fixed arguments — `ssh -o BatchMode=yes <user>@<tailnet> python3 -` — and `apps/valaskjalf/seatdoor.py` handed on
+fixed arguments — `ssh -o BatchMode=yes <user>@<tailnet> python3 -` — and `seatdoor.py` handed on
 stdin, so a seat needs Python 3 and its own Ymir runtime, and no Gimlé checkout. The door only reads.
 
-**Proof:** `ssh <seat> python3 - < apps/valaskjalf/seatdoor.py` prints one JSON line with `holder`, `errands`
+**Proof:** `ssh <seat> python3 - < seatdoor.py` prints one JSON line with `holder`, `errands`
 and `faults`.
 
 ## 4 · Prove the shell
 
 ```
-python3 apps/valaskjalf/tests/test_hall.py
+python3 tests/test_hall.py
 ```
 
 **Proof:** the last line is `OK`.
@@ -161,7 +162,7 @@ login. If it prints another person's login, the hall refuses every merge and the
 ### 8 · Prove it
 
 ```
-python3 apps/valaskjalf/tests/test_hall.py
+python3 tests/test_hall.py
 ```
 
 **Proof:** the last line is `OK`, after 26 tests. Among them, a wake line written to the home reaches the page over

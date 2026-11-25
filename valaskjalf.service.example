@@ -1,5 +1,6 @@
 # valaskjalf.service — the fleet's command hall, a user unit on the host that serves the gate.
-# Copy to ~/.config/systemd/user/valaskjalf.service, fill the environment file, then:
+# Ymir installs the hall at ~/.local/share/ymir-apps/valaskjalf/current (bin/apps/apps.sh install valaskjalf).
+# Copy this to ~/.config/systemd/user/valaskjalf.service, fill the environment file, then:
 #   systemctl --user daemon-reload && systemctl --user enable --now valaskjalf
 # The values live in the operator's own environment file, never in this repository.
 [Unit]
@@ -9,7 +10,7 @@ After=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/valaskjalf/valaskjalf.env
-ExecStart=/usr/bin/python3 %h/gimle/apps/valaskjalf/server.py
+ExecStart=/usr/bin/python3 %h/.local/share/ymir-apps/valaskjalf/current/server.py
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fixture_hall.py — a whole hall of invented names, for screenshots that may be published.
 
-    python3 apps/valaskjalf/tests/fixture_hall.py <dir>      # writes <dir>, prints the env lines to raise the hall on it
+    python3 tests/fixture_hall.py <dir>      # writes <dir>, prints the env lines to raise the hall on it
 
 The real hall carries machine names, people, mail subjects and the council's lines; a screenshot of it must never
 reach a public pull request. This writes a fixture home (a room, a wake queue) and one JSON door per panel, all with

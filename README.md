@@ -3,11 +3,36 @@
 Valaskjálf is the operator's command hall, behind the suite's sign-in. It shows the whole fleet on one page,
 and it seats him in council with the agents that hold the arm on each machine. Only one identity may enter: his.
 
-This directory is the hall: the page, its three depths, a small server that reads the doors which already answer,
+This repository is the hall: the page, its three depths, a small server that reads the doors which already answer,
 and the collector that asks every seat. It is **live**: the server pushes a panel to the page the moment its source
 changes, over Server-Sent Events. **Every row does something** when he clicks it, through a door the house already
 has, and every act leaves a Rune. A panel whose door does not answer says so instead of showing a number.
 `AUDIT.md` holds the panel-by-panel audit and the stack decision.
+
+> [!IMPORTANT]
+> This repository is public. Its gates (secrets, personal data, identity, the vault) judge every commit, push and
+> pull request (`RULES/01`, `AGENTS.md`). The operator's identity, his login, his machines and his doors' addresses
+> are read at run time from his own home and `~/.config/valaskjalf/valaskjalf.env`, never written here.
+
+## Install
+
+Ymir installs the hall as an app, into its own home, never into a Ymir tree:
+
+```
+bin/apps/apps.sh install valaskjalf     # from a Ymir checkout or the pin
+bin/apps/app-path.sh valaskjalf         # where the installed release is
+```
+
+That clones this repository to `~/.local/share/ymir-apps/valaskjalf/repo`, exports a release, runs `install.sh`
+(Python 3.10+, no dependencies) and `install.sh --check`, and points `current` at it. The first install writes the
+key names, with no values, to `~/.config/valaskjalf/valaskjalf.env`. Fill `VALASKJALF_OPERATOR` there; until then
+the hall lets nobody in.
+
+Install never starts the service. Seat the unit once from `valaskjalf.service.example`; after that,
+`bin/apps/apps.sh update valaskjalf` builds, checks, flips and restarts it.
+
+From a plain clone, without Ymir: `./install.sh`, then `./start.sh`. The hall still needs a Ymir runtime and home to
+read from (`GIMLE_YMIR_ROOT`, `YMIR_HOME`); a panel whose door is missing says so.
 
 ## The three depths
 
@@ -147,24 +172,24 @@ Every value comes from the environment. Nothing private is written in this repos
 ## Run it
 
 ```
-VALASKJALF_OPERATOR=<his identity> python3 apps/valaskjalf/server.py
+VALASKJALF_OPERATOR=<his identity> python3 server.py      # or ./start.sh, which reads the env file
 ```
 
-Raising it behind the gate on a server is `runbooks/raise-valaskjalf.md`. There it is a path on the suite's
+Raising it behind the gate on a server is `docs/raise-behind-a-gate.md`. There it is a path on the suite's
 portal (`/valaskjalf/`), behind the same sign-in as the desk. The page asks for everything by relative address, so it
 works under that prefix and at `/` alike.
 
 ## Prove it
 
 ```
-python3 apps/valaskjalf/tests/test_hall.py                       # 26 tests: states, seats, WIP, redaction, room, gate,
+python3 tests/test_hall.py                       # 26 tests: states, seats, WIP, redaction, room, gate,
                                                                  # the stream (a change within 2 s), acts, the merge law
-node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity>  # three sizes: screenshots + 35 measurements
-node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --states   # the four states drawn
-node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --live     # 390 and 1440: the sentence, every row
+node tests/shots.mjs <base> <out-dir> <identity>  # three sizes: screenshots + 35 measurements
+node tests/shots.mjs <base> <out-dir> <identity> --states   # the four states drawn
+node tests/shots.mjs <base> <out-dir> <identity> --live     # 390 and 1440: the sentence, every row
                                                                             # clickable, the action sheet, the merge
                                                                             # confirm (never clicked), the toast
-python3 apps/valaskjalf/tests/fixture_hall.py <dir>   # a hall of invented names, for shots that may be published
+python3 tests/fixture_hall.py <dir>   # a hall of invented names, for shots that may be published
 ```
 
 The screenshot proof needs a browser automation library and a browser. `SHOTS_CHROMIUM` names a browser binary
