@@ -553,6 +553,41 @@ def probe(url: str, timeout: float = 6) -> tuple[str, str]:
         return "absent", f"no answer ({exc.__class__.__name__})"
 
 
+# ── the watchtower: Himinbjörg measures, the hall shows (plan 370 in the operator's ledger) ─────────────
+# Himinbjörg is Ymir's watcher app. On the machine it stands on it probes every service and container in the
+# register, the Cloudflare tunnels and the host, and publishes what it measured as JSON doors in this hall's own
+# shape, on loopback. The hall reads those doors; it never measures the same thing twice.
+def tower_url() -> str:
+    return (os.environ.get("VALASKJALF_HIMINBJORG_URL", "").strip() or "http://127.0.0.1:3896").rstrip("/")
+
+
+def read_tower(door: str, timeout: float = 8) -> dict:
+    """One of the watchtower's doors (`/doors/<door>`), cleaned like any JSON door."""
+    url = f"{tower_url()}/doors/{door}"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            doc = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        try:
+            why = json.loads(exc.read()).get("error", "")
+        except ValueError:
+            why = ""
+        finally:
+            exc.close()
+        raise DoorError("down", f"the watchtower cannot say yet: {redact(why)[:140] or f'HTTP {exc.code}'}") from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise DoorError("down", "the watchtower (Himinbjörg) does not answer on loopback — install it with "
+                                f"bin/apps/apps.sh install himinbjorg ({exc.__class__.__name__})") from None
+    return doors.clean_door(doc, f"the watchtower's {door} door")
+
+
+def read_services() -> dict:
+    out = read_tower("services")
+    out["note"] = ("every service and container on the watchtower's machine, judged there (unit, container or "
+                   "port); the address is never shown")
+    return out
+
+
 def read_doors() -> dict:
     root = doors.ymir_root()
     if not root:
@@ -569,9 +604,7 @@ def read_doors() -> dict:
     if isinstance(surfaces, list):
         surfaces = {s.get("id"): s.get("public_url") for s in surfaces if isinstance(s, dict)}
     items = sorted((k, v) for k, v in (surfaces or {}).items() if k and isinstance(v, str) and v.startswith("http"))
-    if not items:
-        return {"number": 0, "unit": "doors declared", "rows": [],
-                "note": "the services register declares no public door"}
+    # A register with no public door still has tunnels to show, so an empty register no longer returns early.
     results: dict = {}
 
     def one(k, url):
@@ -590,9 +623,22 @@ def read_doors() -> dict:
                      "act": {"type": "door", "id": k}})
     rows.sort(key=lambda r: (r["tone"] == "", r["text"]))
     bad = sum(1 for r in rows if r["tone"])
-    return {"number": bad, "unit": f"of {len(rows)} doors not answering",
-            "rows": rows, "note": "the services register (public-surfaces.py), each door probed live; the address "
-                                  "is never shown"}
+    unit = f"of {len(rows)} doors not answering" if rows else "doors declared"
+    note = ("the services register (public-surfaces.py), each door probed live; the address is never shown" if rows
+            else "the services register declares no public door")
+    # The Cloudflare tunnels behind those doors, as the watchtower measured them: connected or dead, and whether
+    # anything answers behind each. A tower that does not answer is one amber row, never a silent omission.
+    try:
+        tun = read_tower("tunnels")
+        rows += tun["rows"]
+        bad += tun["number"]
+        unit += f" · tunnels: {tun['unit']}"
+        note += " · tunnels from the watchtower"
+    except DoorError as exc:
+        rows.append({"text": "tunnels — unmeasured", "meta": exc.reason, "tone": "amber"})
+    rank = {"red": 0, "amber": 1, "bronze": 2, "": 3}
+    rows.sort(key=lambda r: rank.get(r.get("tone", ""), 3))      # stable: doors keep their order within a tone
+    return {"number": bad, "unit": unit, "rows": rows, "note": note}
 
 
 # ── crons: every seat's clock, through the collector ────────────────────────────────────────────────

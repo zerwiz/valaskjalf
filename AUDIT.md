@@ -93,3 +93,14 @@ reason. The Rune names the PR, the head sha, the method, the click and every rea
 - **The heart's env file** must name `VALASKJALF_BOARD_PLACE`, `VALASKJALF_GITHUB_REPOS`, `VALASKJALF_MERGE_LOGIN`,
   `VALASKJALF_ROOM_SPEAKER`, `VALASKJALF_ROOM_SYNC` and `VALASKJALF_SECRETS_DOOR` (key names only; the runbook lists
   them).
+
+## Appended 2026-11-25 — two panels from the watchtower
+
+| Panel | Before | After | Its door | Note |
+|---|---|---|---|---|
+| **Services** | absent | live where the tower runs | Himinbjörg's `/doors/services`, on loopback (`VALASKJALF_HIMINBJORG_URL`) | Every service and container on the tower's machine. DOWN, naming the install command, when the tower does not answer. |
+| **Doors** | the register's doors | the register's doors, then the tunnels | `public-surfaces.py`, then Himinbjörg's `/doors/tunnels` | An empty register no longer returns early, so the tunnels are always shown. Without the tower: one amber `tunnels — unmeasured` row. |
+
+Measured on a dev seat with the real tower and this branch's hall, both on spare loopback ports: Services `live`,
+`0 of 7 services not running · 34 more measured on their own machine`; Doors `live`, `3`, with this machine's three
+dead tunnels first, in red. No page error.

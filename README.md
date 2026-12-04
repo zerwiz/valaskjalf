@@ -101,6 +101,7 @@ does not answer keeps its last answer, marked silent with its age.
 | Crons | each seat's `nornir-cron-start.sh --status` and its `cron.log`, through the seat door | next run and exit codes are not written by the clock yet |
 | Refusals | the Runes: `gate-refused`, and notify lines that say *refused* | 24 h |
 | Doors | `bin/fleet/public-surfaces.py --json`, each door probed live | answering · listening but unrouted · configured but stale · absent; the address is never shown |
+| Services | the watchtower's `/doors/services` (Himinbjörg, on loopback) | every service and container on the tower's machine, judged there by unit, container or port: up · down · restarting · failed · off |
 | His board | Plane, `PLANE_API_BASE` + `PLANE_API_TOKEN` by reference, his place `VALASKJALF_BOARD_PLACE` | open cards, grouped by label |
 | The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
 
@@ -140,6 +141,7 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); only `PLANE_API_TOKEN` and `PLANE_API_BASE` are kept, in memory |
 | `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `0.5` · `15` | how often the records are checked; the stream's keep-alive |
 | `VALASKJALF_DOOR_<ID>` | (none) | a JSON door that serves panel `<id>` |
+| `VALASKJALF_HIMINBJORG_URL` | `http://127.0.0.1:3896` | the watchtower (Himinbjörg) whose doors serve Services and the tunnel rows in Doors |
 | `VALASKJALF_WIP_LIMIT` | `3` | errands working at once on one seat before it is a bronze row |
 | `VALASKJALF_SILENT_SECONDS` · `VALASKJALF_STOP_HOURS` | `300` · `6` | when a heartbeat is silent; how far back a stop ask counts |
 | `VALASKJALF_COLLECT_SECONDS` · `VALASKJALF_SEAT_TIMEOUT` | `30` · `25` | how often every seat is asked; how long one seat may take |
@@ -176,3 +178,21 @@ when the library's own download is absent.
 - **Run a command composed from text on the page.** Every door has fixed arguments.
 - **Show a number it cannot source**, or speak for a seat that has not answered.
 - **Let in a second identity.**
+
+## Appended 2026-11-25 — Services, and the tunnels in Doors, from the watchtower
+
+The rail gains **Services** (`g v`), between Work and Doors. Its one panel is served by **Himinbjörg**, Ymir's watchtower
+app, which runs on the machine it watches. The tower measures every service in the register on the machine that runs
+it (by systemd unit, container or port), every container the register does not name, the Cloudflare tunnels, and the
+host. It publishes the readings as JSON doors in this hall's own shape. The hall reads them; it measures nothing twice.
+
+**Doors** now ends with the Cloudflare tunnels: connected or dead, and whether anything answers behind each. A tunnel
+this machine carries is judged (red when dead or empty). Another machine's is shown, quiet when connected and amber
+when dead. Deleting a dead tunnel or its DNS record stays the operator's decision, never the page's.
+
+When the tower does not answer, Services is **DOWN**, naming the install command (`bin/apps/apps.sh install
+himinbjorg`). Doors still answers, with one amber `tunnels — unmeasured` row. Every row from the tower passes the same
+cleaner as a declared JSON door (`doors.clean_door`), so no address reaches the page.
+
+Prove it: `python3 apps/valaskjalf/tests/test_tower.py` (5 tests, against a fake tower on a free loopback port).
+
