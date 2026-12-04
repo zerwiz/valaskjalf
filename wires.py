@@ -135,12 +135,25 @@ def muted(rows: list[dict] | None = None, now: float | None = None) -> dict:
     return {k: v for k, v in state.items() if v["until"] is None or v["until"] > now}
 
 
-def notify_rows(rows: list[dict]) -> list[dict]:
+# A notice about a pull request (the PR watcher: "new PR #n", "PR #n still open after …", "PR #n left the queue") is
+# news the Work panel already carries, not an alarm. Measured 2026-11-25: 37 of the 39 "loud alarms" on Now and 20
+# of the 41 rows on Repeats were these notices, sent HIGH so they reach his phone. Now and Repeats leave them out.
+PR_NOTICE = re.compile(r"\]\s*(?:•\s*)?(?:new PR #\d+|PR #\d+ (?:still open after|left the queue))")
+
+
+def is_pr_notice(text: str) -> bool:
+    return bool(PR_NOTICE.search(str(text)[:200]))
+
+
+def notify_rows(rows: list[dict], *, pr_notices: bool = False) -> list[dict]:
+    """The notify Runes, parsed. PR notices are left out unless `pr_notices` asks for them."""
     out = []
     for r in rows:
         if r.get("event") != "notify":
             continue
         msg = str(r.get("message", ""))
+        if not pr_notices and is_pr_notice(msg):
+            continue
         m = LEVEL.search(msg[:80])
         out.append({"epoch": r["epoch"], "level": m.group(1) if m else "", "actor": str(r.get("actor", "")),
                     "text": msg, "key": alarm_key(f"{r.get('actor', '')} {msg}")})
@@ -168,10 +181,13 @@ def read_now() -> dict:
     for w in wakes:
         w["act"] = {"type": "wake", "key": alarm_key(w["text"]), "source": "wake-queue"}
     acked = sum(1 for v in gone.values() if v["how"] == "ack")
+    pr_news = sum(1 for a in notify_rows(rows, pr_notices=True)
+                  if a["level"] in LOUD and now - a["epoch"] <= window and is_pr_notice(a["text"]))
     return {"number": len(alarms), "unit": f"loud alarms unacknowledged · {len(wakes)} wakes waiting",
             "rows": alarms + [w for w in wakes if w["act"]["key"] not in gone],
             "note": "the events store (plan 333) is not written yet: Now reads the notify Runes (HIGH · CRITICAL, "
-                    f"24 h) and the wake queue; {acked} acknowledged here, {len(gone) - acked} silenced"}
+                    f"24 h) and the wake queue; {acked} acknowledged here, {len(gone) - acked} silenced; "
+                    f"{pr_news} pull-request notices are left to the Work panel, which shows the PRs themselves"}
 
 
 def read_repeats() -> dict:
@@ -493,6 +509,21 @@ def read_prs() -> dict:
 
 
 # ── doors: the services register, probed ────────────────────────────────────────────────────────────
+PROBE_AGENT = os.environ.get("VALASKJALF_PROBE_AGENT", "").strip() or "valaskjalf-door-probe/1"
+
+
+def edge_refused(exc: urllib.error.HTTPError) -> bool:
+    """True when a 403 came from the edge in front of the door (a bot or browser-signature block), not from the
+    service behind it. The edge marks its own refusals: a `cf-mitigated` header, or an `error code: 10xx` body."""
+    try:
+        if (exc.headers.get("cf-mitigated") or "").strip():
+            return True
+        body = exc.read(2048).decode("utf-8", "replace").lower()
+    except Exception:  # noqa: BLE001 — a body that cannot be read is not proof of an edge block
+        return False
+    return bool(re.search(r"error code:\s*10\d\d", body))
+
+
 def probe(url: str, timeout: float = 6) -> tuple[str, str]:
     """One live probe, no redirect followed. The four words (plan 334, its appended panel 1):
     answering · listening but unrouted (the road answers 404) · configured but stale (5xx: the upstream is gone)
@@ -501,10 +532,16 @@ def probe(url: str, timeout: float = 6) -> tuple[str, str]:
         def redirect_request(self, *a, **k):
             return None
     opener = urllib.request.build_opener(NoRedirect)
+    # The probe names itself. Measured 2026-11-25: with the library's default agent ("Python-urllib/…") the edge in
+    # front of every door answered 403 before the request reached the service, so all eight doors read "answering"
+    # whether or not anything stood behind them. With a named agent the same doors answer 200, 307, 401 and 404.
+    req = urllib.request.Request(url, method="GET", headers={"User-Agent": PROBE_AGENT})
     try:
-        with opener.open(urllib.request.Request(url, method="GET"), timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return "answering", f"HTTP {resp.status}"
     except urllib.error.HTTPError as exc:
+        if exc.code == 403 and edge_refused(exc):
+            return "refused at the edge", "HTTP 403 from the edge — the probe never reached the service"
         if exc.code in (301, 302, 303, 307, 308, 401, 403):
             return "answering", f"HTTP {exc.code} (behind its door)"
         if exc.code == 404:
@@ -577,7 +614,8 @@ def read_doors() -> dict:
         t.start()
     for t in jobs:
         t.join(10)
-    tone = {"answering": "", "listening but unrouted": "amber", "configured but stale": "red", "absent": "red"}
+    tone = {"answering": "", "listening but unrouted": "amber", "refused at the edge": "amber",
+            "configured but stale": "red", "absent": "red"}
     rows = []
     for k, _ in items:
         word, why = results.get(k, ("absent", "the probe did not return"))
@@ -604,9 +642,26 @@ def read_doors() -> dict:
 
 
 # ── crons: every seat's clock, through the collector ────────────────────────────────────────────────
+def clock_seats() -> set:
+    """The machines that keep the house clock: those with the role `heart` in the fleet registry. Empty when the
+    registry names none, and then every seat is judged as a clock seat (the old reading)."""
+    try:
+        return {n for n, h in doors.fleet_registry().items()
+                if isinstance(h, dict) and "heart" in (h.get("roles") or [])}
+    except DoorError:
+        return set()
+
+
 def read_crons_fleet() -> dict:
+    """The number is what is FAILING on the house clock, not how many jobs exist.
+
+    Measured 2026-11-25: the rail read 147, which was the same 49 declared jobs counted once on each of three seats.
+    The house clock runs on the heart only; a worker seat's clock stays stopped on purpose, so a stopped worker clock
+    is not a fault, and its old runs are history. What counts: a clock seat whose clock is not running, each job whose
+    latest run on a clock seat said failed, and each cron line the clock cannot read."""
     col = doors.COLLECTOR.read()
-    rows, running, jobs = [], 0, 0
+    keepers = clock_seats()
+    rows, running, jobs, failing = [], 0, 0, 0
     for s in col["seats"]:
         doc = s.get("doc") or {}
         c = doc.get("cron")
@@ -614,23 +669,41 @@ def read_crons_fleet() -> dict:
             continue
         stale = s["answer"] != "live"
         state = c.get("state", "unread")
+        keeps = not keepers or s["machine"] in keepers
         running += state == "running"
-        jobs += int(c.get("jobs") or 0)
         last = c.get("last") or []
-        rows.append({"text": f"{s['machine']} — the clock is {state}",
-                     "meta": (f"{c.get('jobs', '?')} jobs" + (f" · {c['invalid']} invalid" if c.get("invalid") else "")
+        latest: dict = {}
+        for run in last:
+            latest[run["job"]] = run
+        failed_jobs = sorted(j for j, r in latest.items() if r.get("mark")) if keeps else []
+        invalid = int(c.get("invalid") or 0) if keeps else 0
+        if keeps:
+            jobs += int(c.get("jobs") or 0)
+            failing += len(failed_jobs) + invalid + (state not in ("running",) and not stale)
+        if keeps:
+            text = f"{s['machine']} — the house clock is {state}"
+            tone = "amber" if stale else ("" if state == "running" else "red")
+        else:
+            text = f"{s['machine']} — a worker seat; the house clock runs on " + (", ".join(sorted(keepers)) or "the heart")
+            tone = "amber" if stale else ("amber" if state == "running" else "")
+        rows.append({"text": text,
+                     "meta": (f"{c.get('jobs', '?')} jobs declared" + (f" · {invalid} unreadable" if invalid else "")
+                              + (f" · {len(failed_jobs)} failing" if failed_jobs else "")
                               + (f" · last ran {last[-1]['job']} {age_words(time.time() - last[-1]['epoch'])} ago"
                                  if last else "") + (" · " + redact(c.get("why", ""))[:80] if c.get("why") else "")
+                              + (" · its clock runs here, which a worker seat should not" if not keeps and state == "running" else "")
                               + (" · seat silent, last answer" if stale else "")),
-                     "tone": "amber" if stale else ("" if state == "running" else "red" if state == "refused" else "amber"),
-                     "act": {"type": "cron", "machine": s["machine"]}})
+                     "tone": tone, "act": {"type": "cron", "machine": s["machine"]}})
         for run in reversed(last[-4:]):
             rows.append({"text": f"  {run['job']}", "meta": f"{s['machine']} · ran {age_words(time.time() - run['epoch'])} ago"
                                                             + (f" · {run['mark']}" if run.get("mark") else ""),
-                         "tone": "red" if run.get("mark") else "",
+                         "tone": "red" if run.get("mark") and keeps else "",
                          "act": {"type": "cron", "machine": s["machine"], "job": run["job"]}})
     if not rows:
         raise DoorError("down", "no seat's door reported its clock this cycle")
-    return {"number": jobs, "unit": f"cron jobs across the fleet · {running} clock{'s' if running != 1 else ''} running",
-            "rows": rows, "note": "each seat's nornir-cron-start.sh --status and its cron.log, read by its own door; "
+    return {"number": failing,
+            "unit": f"failing on the house clock · {jobs} jobs declared on it · {running} clock{'s' if running != 1 else ''} running",
+            "rows": rows, "note": "each seat's nornir-cron-start.sh --status and its cron.log, read by its own door; the "
+                                  "house clock is the heart's (the fleet registry's role heart). Failing counts a stopped "
+                                  "house clock, each job whose latest run said failed, and each unreadable cron line; "
                                   "next run and exit codes are not written by the clock yet"}
