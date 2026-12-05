@@ -573,6 +573,9 @@ class Live(Clean):
             "mail.draft": {"thread": "abcd1234", "subject": "s"},
             "mail.handle": {"thread": "abcd1234", "how": "answered by phone"},
             "mail.read": {"thread": "abcd1234"},
+            "mail.unread": {"thread": "abcd1234"},
+            "mail.undo": {"thread": "abcd1234"},
+            "mail.pull": {},
             "work.show": {"key": "pr:example/gimle#7"},
             "work.steer": {"key": "pr:example/gimle#7", "seat": "host-a", "text": "check the build"},
             "work.release": {"key": "pr:example/gimle#7", "seat": "host-a"},
@@ -590,6 +593,64 @@ class Live(Clean):
                     self.assertEqual(len(carved), 1, f"{kind} writes exactly one Rune ({carved})")
         self.assertEqual(acts.act("alarm.ack", {"key": "../../etc"}, lambda *a: None)[0], 400, "a key not in its shape")
         self.assertEqual(acts.act("rm.rf", {}, lambda *a: None)[0], 404, "no action that is not in the table")
+
+    def test_mail_marks_go_through_handle_sh_and_undo(self):
+        """Done, Read and their undo are marks through Ymir's bin/mail/handle.sh with fixed arguments; Done takes its
+        reason from `how` or from the sheet's `text`, and hands back an undo; a thread key out of shape is refused."""
+        import acts
+        ran = []
+        saved = (acts.run, acts.rune, acts.door)
+        self.addCleanup(lambda: (setattr(acts, "run", saved[0]), setattr(acts, "rune", saved[1]),
+                                 setattr(acts, "door", saved[2])))
+        acts.run = lambda argv, timeout=60, stdin=None: ran.append(argv) or ""
+        acts.rune = lambda *a: True
+        acts.door = lambda *parts: "bin/" + "/".join(parts)
+        kicked = []
+        code, out = acts.act("mail.handle", {"thread": "abcd1234", "text": "answered by phone"}, kicked.append)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(ran[-1][1], "bin/mail/handle.sh")
+        self.assertEqual(ran[-1][-3:], ["done", "abcd1234", "answered by phone"])
+        self.assertEqual(out["undo"], {"kind": "mail.undo", "thread": "abcd1234"})
+        self.assertEqual(kicked, ["mail"])
+        acts.act("mail.undo", {"thread": "abcd1234"}, lambda *a: None)
+        self.assertEqual(ran[-1][-2:], ["undo", "abcd1234"])
+        code, out = acts.act("mail.read", {"thread": "abcd1234"}, lambda *a: None)
+        self.assertEqual(ran[-1][-2:], ["read", "abcd1234"])
+        self.assertEqual(out["undo"]["kind"], "mail.unread")
+        code, _ = acts.act("mail.handle", {"thread": "../../etc"}, lambda *a: None)
+        self.assertEqual(code, 400)
+
+    def test_mail_rows_carry_lane_who_and_done(self):
+        """The mail panel: every lane (needs you · waiting · answered), a thread marked done in its own lane, a bare
+        address made a readable name, and when the mailbox was last read."""
+        import wires
+        root = os.path.join(self.tmp, "ymir-mail")
+        os.makedirs(os.path.join(root, "bin", "mail"))
+        doc = {"counts": {"needs-you": 1, "waiting-on-them": 1, "answered": 0, "closed": 2},
+               "threads": [
+                   {"thread_key": "t-need", "lane": "needs-you", "correspondent": "Ada Example", "subject": "Two questions",
+                    "messages": 1, "age_days": 3, "unanswered_days": 3, "unread": True},
+                   {"thread_key": "t-wait", "lane": "waiting-on-them", "correspondent": "bo.example" "@example.org",   # split: no whole address in the source
+                    "subject": "The invoice", "messages": 2, "age_days": 6},
+                   {"thread_key": "t-done", "lane": "closed", "lane_reason": "done", "done_how": "answered by phone",
+                    "correspondent": "Cy", "subject": "Call me", "messages": 1, "age_days": 2},
+                   {"thread_key": "t-old", "lane": "closed", "lane_reason": "nothing-owed", "correspondent": "Dee",
+                    "subject": "A notice", "messages": 1, "age_days": 2}]}
+        door = os.path.join(root, "bin", "mail", "threads.sh")
+        with open(door, "w") as fh:
+            fh.write("#!/usr/bin/env bash\ncat <<'JSON'\n" + json.dumps(doc) + "\nJSON\n")
+        open(os.path.join(root, "bin", "mail", "handle.sh"), "w").close()
+        os.environ["GIMLE_YMIR_ROOT"] = root
+        out = wires.read_mail()
+        lanes = {r["act"]["thread"]: r["act"]["lane"] for r in out["rows"]}
+        self.assertEqual(lanes, {"t-need": "needs-you", "t-wait": "waiting-on-them", "t-done": "done"})
+        wait = [r for r in out["rows"] if r["act"]["thread"] == "t-wait"][0]
+        self.assertEqual(wait["act"]["who"], "Bo Example")
+        self.assertNotIn("‹mail›", wait["text"])
+        done = [r for r in out["rows"] if r["act"]["thread"] == "t-done"][0]
+        self.assertEqual(done["act"]["how"], "answered by phone")
+        self.assertEqual(out["counts"]["done"], 1)
+        self.assertTrue(out["rows"][0]["act"]["marks"])
 
     def test_errand_close_is_the_errands_terminal_act(self):
         """Close goes through eindri-acclaim.sh --terminal, the errand's own terminal door — never seats.sh close,

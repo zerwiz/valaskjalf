@@ -30,6 +30,7 @@
     <header class="top">
       <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Open the sections" aria-controls="rail" aria-expanded="false">☰</button>
       <h1 class="view-title" id="view-title">The glance</h1>
+      <button class="find-btn" id="find-btn" type="button" aria-label="Find anything (Ctrl K)"><span aria-hidden="true">⌕</span><span class="label">Find anything</span><kbd>Ctrl K</kbd></button>
       <span class="top-meta" id="top-meta">reading the doors…</span>
       <button class="icon-btn help-btn" id="help-btn" type="button" aria-label="The keys (?)" title="The keys (?)">?</button>
     </header>
@@ -80,6 +81,13 @@
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="pal-scrim" id="pal-scrim" hidden></div>
+  <div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="Find anything" hidden>
+    <label class="sr" for="pal-q">Find a row, a section or a command</label>
+    <input id="pal-q" type="search" autocomplete="off" placeholder="Find a row, a section, a command…  (Esc closes)">
+    <ul class="pal-list" id="pal-list" role="listbox"></ul>
+    <p class="pal-foot"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close</p>
+  </div>
   <div class="sheet-scrim" id="sheet-scrim" hidden></div>
   <aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
     <header class="sheet-head">

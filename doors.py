@@ -802,6 +802,7 @@ def _shape(good: dict, now: float) -> dict:
     return {"number": good.get("number"), "unit": good.get("unit", ""), "rows": good.get("rows", []),
             "counts": good.get("counts"), "wip": good.get("wip"),
             "states": good.get("states"), "members": good.get("members"),
+            "pulled_at": good.get("pulled_at"),
             "total": len(good.get("rows", [])), "note": good.get("note", ""),
             "measured_at": _dt.datetime.fromtimestamp(measured, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "age": age_words(now - measured)}

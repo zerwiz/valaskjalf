@@ -15,7 +15,8 @@ is not carved.
                                                                               seat: an ask)
   cron    its log tail · run it now (an ask to that seat's arm holder)
   pr      judge (an ask to the heart's keeper) · MERGE as him · merge all green
-  mail    make it a card · draft a reply (an ask to the arm holder; it waits in Gná's approval, nothing is sent here)
+  mail    done (one line how) · read · undo · check the mailbox now      bin/mail/handle.sh · the import job
+          make it a card · draft a reply (an ask to the arm holder; it waits in Gná's approval, nothing is sent here)
   card    tick · move · assign · comment                                     Plane, the board's own key
   door    probe it now
 
@@ -541,32 +542,79 @@ def work_release(body, kick):
     return {"said": f"the claim on {key} is released — the task is open again"}
 
 
+THREAD = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def _mark(cmd: str, thread: str, how: str = "") -> None:
+    """One mark through Ymir's own door (bin/mail/handle.sh, append-only). The hall never edits a store."""
+    argv = ["bash", door("mail", "handle.sh"), "--by", operator_name() or "operator", cmd, thread]
+    if how:
+        argv.append(how)
+    run(argv, timeout=30)
+
+
 def mail_handle(body, kick):
-    thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
-    how = " ".join(str(body.get("how", "")).split())[:200] or "handled"
-    try:
-        handle = door("mail", "handle.sh")
-    except Refused:
-        raise
-    run(["bash", handle, "done", thread, how], timeout=60)
+    thread = want(body, "thread", THREAD, "the thread")
+    how = " ".join(str(body.get("how") or body.get("text") or "").split())[:200] or "handled"
+    _mark("done", thread, how)
     rune("mail-handle", f"thread {thread} handled: {how}")
-    return {"said": f"thread {thread} marked handled — {how}; it leaves 'needs you' and the reason is on record"}
+    kick("mail")
+    return {"said": f"done — {how}; it leaves 'needs you'", "undo": {"kind": "mail.undo", "thread": thread}}
+
+
+def mail_undo(body, kick):
+    thread = want(body, "thread", THREAD, "the thread")
+    _mark("undo", thread)
+    rune("mail-undo", f"thread {thread} back in its lane")
+    kick("mail")
+    return {"said": "undone — the thread is back in its lane"}
 
 
 def mail_read(body, kick):
-    thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
-    root = doors.ymir_root()
-    reader = os.path.join(root, "bin", "mail", "threads.sh")
-    # threads.sh is read-only; removing the UNREAD label is Gná's door. The arm holder carries it (plan 352 part A).
-    ask = (f"mark mail thread {thread} as read — remove Gmail's UNREAD label and set handled_at in the store. "
-           "Nothing else changes; nothing is sent.")
-    run(["bash", door("agents", "tell.sh"), "--from", "Valaskjálf", "arm", signed(ask)], timeout=60)
-    rune("mail-read", f"asked the arm holder to mark thread {thread} as read")
-    return {"said": f"thread {thread} asked to be marked read — the arm holder removes the UNREAD label and sets handled_at"}
+    thread = want(body, "thread", THREAD, "the thread")
+    _mark("read", thread)
+    rune("mail-read", f"thread {thread} marked read")
+    kick("mail")
+    return {"said": "marked read in the house (Gmail's own mark is untouched: the grant is read-only)",
+            "undo": {"kind": "mail.unread", "thread": thread}}
+
+
+def mail_unread(body, kick):
+    thread = want(body, "thread", THREAD, "the thread")
+    _mark("unread", thread)
+    rune("mail-unread", f"thread {thread} marked unread")
+    kick("mail")
+    return {"said": "marked unread again"}
+
+
+_PULL = {"running": False, "at": 0.0}
+
+
+def mail_pull(body, kick):
+    """Check the mailbox now: the same job the clock runs four times a day, out of turn. It runs in the background;
+    the mail panel redraws when the store changes (the watcher sees it) and once more when the job ends."""
+    job = door("time", "nornir-job-gna-mail.sh")
+    if _PULL["running"]:
+        return {"said": "already checking the mailbox — the panel redraws when it is done"}
+    _PULL.update(running=True, at=time.time())
+
+    def go():
+        try:
+            subprocess.run(["bash", job], capture_output=True, text=True, timeout=300,
+                           stdin=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            _PULL["running"] = False
+            kick("mail")
+
+    threading.Thread(target=go, daemon=True, name="valaskjalf-mail-pull").start()
+    rune("mail-pull", "checked the mailbox now (the import job, out of turn)")
+    return {"said": "checking the mailbox now — new mail lands in a minute or two"}
 
 
 def mail_draft(body, kick):
-    thread = want(body, "thread", re.compile(r"^[A-Za-z0-9_-]{4,40}$"), "the thread")
+    thread = want(body, "thread", THREAD, "the thread")
     text = " ".join(str(body.get("text", "") or "").split())[:1200]
     ask = (f"draft a reply to mail thread {thread} ({redact(body.get('subject', ''))[:120]})"
            + (f", saying: {text}" if text else "") + ". Put it in Gná's approval queue; do NOT send it.")
@@ -592,7 +640,8 @@ ACTS = {
     "errand.answer": errand_answer, "errand.close": errand_close,
     "cron.tail": cron_tail, "cron.run": cron_run,
     "pr.merge": pr_merge, "pr.merge_green": pr_merge_green, "pr.judge": pr_judge,
-    "mail.draft": mail_draft, "mail.handle": mail_handle, "mail.read": mail_read,
+    "mail.draft": mail_draft, "mail.handle": mail_handle, "mail.read": mail_read, "mail.undo": mail_undo,
+    "mail.unread": mail_unread, "mail.pull": mail_pull,
     "work.show": work_show, "work.steer": work_steer, "work.release": work_release,
     "door.probe": door_probe,
 }
