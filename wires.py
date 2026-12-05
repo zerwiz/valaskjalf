@@ -270,6 +270,33 @@ def read_vexa() -> dict:
     return doors.read_vexa()
 
 
+def _who(name: str) -> str:
+    """The other party, readable: a bare address becomes its local part ("ada.lovelace@…" → "Ada Lovelace"),
+    because the hall redacts every address and "‹mail›" names nobody."""
+    name = str(name or "").strip()
+    m = re.match(r"^([^@\s]+)@[^@\s]+$", name)
+    if m:
+        name = " ".join(w.capitalize() for w in re.split(r"[._+-]+", m.group(1)) if w) or "someone"
+    return name or "someone"
+
+
+def _pulled() -> dict:
+    """When the mailbox was last read (the import job's own record), so the hall can say how fresh mail is."""
+    home = doors.ymir_home()
+    if not home:
+        return {}
+    try:
+        with open(os.path.join(home, "state", "gna-mail-last-run.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        return {"pulled_at": str(doc.get("at") or ""), "pull_rc": doc.get("rc")}
+    except (OSError, ValueError):
+        return {}
+
+
+MAIL_LANES = {"needs-you": 0, "waiting-on-them": 1, "answered": 2, "done": 3}
+MAIL_DONE_DAYS = 30      # a thread marked done stays in the Done lane this long, so it can be undone
+
+
 def read_mail() -> dict:
     root = doors.ymir_root()
     if not root:
@@ -282,28 +309,43 @@ def read_mail() -> dict:
         doc = json.loads(out.strip().splitlines()[-1])
     except (ValueError, IndexError):
         raise DoorError("down", "threads.sh answered, but not with JSON") from None
-    counts = doc.get("counts") or {}
+    counts = dict(doc.get("counts") or {})
+    threads = []
+    for t in doc.get("threads") or []:
+        lane = t.get("lane")
+        if lane == "closed" and t.get("lane_reason") == "done" and (t.get("age_days") or 0) <= MAIL_DONE_DAYS:
+            lane = "done"
+        if lane in MAIL_LANES:
+            threads.append(dict(t, lane=lane))
+    counts["done"] = sum(1 for t in threads if t["lane"] == "done")
+    threads.sort(key=lambda t: (MAIL_LANES[t["lane"]], -(t.get("unanswered_days") or 0) if t["lane"] == "needs-you"
+                                else (t.get("age_days") or 0)))
     rows = []
-    order = {"needs-you": 0, "waiting-on-them": 1, "answered": 2}
-    threads = [t for t in doc.get("threads") or [] if t.get("lane") in order]
-    threads.sort(key=lambda t: (order[t["lane"]], -(t.get("unanswered_days") or 0) if t["lane"] == "needs-you" else
-                                (t.get("age_days") or 0)))
-    for t in threads[:60]:
+    marks = os.path.isfile(os.path.join(root, "bin", "mail", "handle.sh"))
+    for t in threads[:400]:
         lane = t["lane"]
         handled = bool(t.get("evidence_kind") or t.get("answered_elsewhere"))
-        rows.append({"text": redact(f"{t.get('correspondent') or 'someone'} — {t.get('subject') or '(no subject)'}")[:160],
-                     "meta": f"{lane.replace('-', ' ')} · {t.get('messages', 0)} msg · last "
-                             f"{t.get('age_days', '?')} d ago" + (" · unread" if t.get("unread") else "")
-                             + (" · handled" if handled else ""),
+        who = redact(_who(t.get("correspondent")))[:80]
+        subject = redact(t.get("subject") or "(no subject)")[:140]
+        age = t.get("age_days")
+        rows.append({"text": f"{who} — {subject}"[:160],
+                     "meta": ("done · " + redact(t.get("done_how") or "handled")[:80] + " · " if lane == "done"
+                              else lane.replace("-", " ") + " · ")
+                             + f"{t.get('messages', 0)} msg · last {'?' if age is None else age} d ago"
+                             + (" · unread" if t.get("unread") else "") + (" · handled" if handled else ""),
                      "tone": "bronze" if (lane == "needs-you" and not handled) else "",
-                     "act": {"type": "mail", "thread": str(t.get("thread_key", ""))[:40], "lane": lane,
-                             "subject": redact(t.get("subject") or "")[:120],
-                             "handled": handled}})
-    return {"number": counts.get("needs-you", 0),
-            "unit": f"need you · {counts.get('waiting-on-them', 0)} waiting on them · {counts.get('answered', 0)} answered",
-            "rows": rows, "counts": counts,
-            "note": f"Gná's lanes from bin/mail/threads.sh; {(doc.get('totals') or {}).get('unread_threads', 0)} "
-                    "threads unread; no draft or send door exists, so a reply is an ask to the arm holder"}
+                     "act": {"type": "mail", "thread": str(t.get("thread_key", ""))[:64], "lane": lane,
+                             "who": who, "subject": subject, "age": age, "unread": bool(t.get("unread")),
+                             "messages": t.get("messages", 0), "handled": handled,
+                             "how": redact(t.get("done_how") or "")[:120] if lane == "done" else "",
+                             "marks": marks}})
+    return dict({"number": counts.get("needs-you", 0),
+                 "unit": f"need you · {counts.get('waiting-on-them', 0)} waiting on them · "
+                         f"{counts.get('answered', 0)} answered",
+                 "rows": rows, "counts": counts,
+                 "note": f"Gná's lanes from bin/mail/threads.sh; {(doc.get('totals') or {}).get('unread_threads', 0)} "
+                         "threads unread; Done and Read are marks through bin/mail/handle.sh; a reply is drafted by "
+                         "the arm holder and waits for approval"}, **_pulled())
 
 
 # ── the board: Plane, read by reference ──────────────────────────────────────────────────────────────

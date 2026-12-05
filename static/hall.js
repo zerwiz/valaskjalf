@@ -7,7 +7,11 @@
 
    EVERY ROW DOES SOMETHING. A click (or Enter) on a row opens its actions; each goes to api/act, through a door that
    already exists, and each leaves a Rune. A toast names what was sent and where, with an undo where the door has
-   one. Keys: j/k move · Enter open · a acknowledge · s silence · m merge · g then g/r/m/w/b/c/d/a go · ? the keys. */
+   one. Keys: j/k move · Enter open · a acknowledge · s silence · m merge · d done (mail) · f filter · Ctrl K find anything ·
+   g then g/r/m/w/b/c/d/a go · ? the keys.
+
+   ONE CLICK. The commonest act on each kind of row is a button on the row itself (Ack, Done, Merge…); the side sheet
+   still holds every act. A section page is one wide column with a filter; the mail section is an inbox with lanes. */
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
@@ -39,7 +43,7 @@
     { id: "board", label: "Board", tip: "Board — his cards (g b)", route: "section/board", panels: ["board"], key: "b",
       intro: "His open cards, grouped by label. Click a card to tick it, move it, assign it or comment." },
     { id: "mail", label: "Mail", tip: "Mail — the lanes (g m)", route: "section/mail", panels: ["mail"], key: "m",
-      intro: "Needs you · waiting on them · answered. Click a thread to open it, make it a card, or ask for a draft reply." },
+      intro: "Your inbox, in lanes. Done closes a thread (with one line how), Read marks it read, and new mail reopens either. Check the mailbox now, or let the clock read it four times a day." },
     { id: "crons", label: "Crons", tip: "Crons — every seat's clock (g c)", route: "section/crons", panels: ["crons"], key: "c",
       intro: "What each seat's clock runs. Click a clock for its log, a job to ask its seat to run it now." },
     { id: "work", label: "Work", tip: "Work — PRs, errands, drift (g w)", route: "section/work", panels: ["prs", "workers", "drift"], key: "w",
@@ -53,7 +57,7 @@
   var VISIBLE_ROWS = 4;   // what a glance panel holds whole; the rest open in the side sheet
 
   var state = { glance: null, room: null, mode: "lines", wakes: [], route: "glance", road: "connecting",
-                replyTo: null, hidden: {} };
+                replyTo: null, hidden: {}, filter: "", mailLane: store.get("mailLane") || "needs-you" };
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -122,7 +126,7 @@
     var title = h === "room" ? "The room" : isSection ? sec.label : "The glance";
     $("view-title").textContent = title;
     document.title = title + " · Valaskjálf";
-    if (isSection) drawSection(sec);
+    if (isSection) { if (state.secShown !== sec.id) state.filter = ""; state.secShown = sec.id; drawSection(sec, true); } else state.secShown = "";
     if (h === "room") { if (state.room) drawRoom(); else loadRoom(); }
     if (isPhone()) drawer(false);
     window.scrollTo(0, 0);
@@ -134,8 +138,14 @@
     if (p.state === "cached") return "cached · " + esc(ageWords(secs(p.measured_at))) + " old";
     return p.state === "down" ? "down" : "not set";
   }
-  function visibleRows(p) {
-    return (p.rows || []).filter(function (r) { return !(r.act && r.act.key && state.hidden[r.act.key]); });
+  function hideKey(r) { var a = r && r.act; return a ? (a.key || (a.thread ? "mail:" + a.thread : "")) : ""; }
+  function matches(r, q) {
+    if (!q) return true;
+    var hay = (r.text + " " + r.meta).toLowerCase();
+    return q.toLowerCase().split(/\s+/).every(function (w) { return !w || hay.indexOf(w) >= 0; });
+  }
+  function visibleRows(p, q) {
+    return (p.rows || []).filter(function (r) { var k = hideKey(r); return !(k && state.hidden[k]) && matches(r, q); });
   }
   function panelHTML(p, full) {
     var live = p.state === "live" || p.state === "cached";
@@ -148,9 +158,9 @@
       var parts = String(p.reason).split(" — ");
       reason = '<div class="reason">Needs <code>' + esc(parts[0]) + "</code>" + (parts[1] ? " — " + esc(parts.slice(1).join(" — ")) : "") + "</div>";
     }
-    var list = visibleRows(p), shown = full ? list : list.slice(0, VISIBLE_ROWS);
+    var list = visibleRows(p, full ? state.filter : ""), shown = full ? list : list.slice(0, VISIBLE_ROWS);
     var body = live ? (shown.length ? '<ul class="rows">' + shown.map(function (r) { return rowHTML(r, p.id, (p.rows || []).indexOf(r)); }).join("") + "</ul>"
-      : '<p class="quiet">nothing here — a quiet night</p>') : "";
+      : '<p class="quiet">' + (full && state.filter ? "no row matches “" + esc(state.filter) + "”" : "nothing here — a quiet night") + "</p>") : "";
     var rest = list.length - shown.length;
     var extra = p.id === "prs" && live ? greenButton(p) : "";
     var more = rest > 0 ? '<button class="more" type="button" data-panel="' + p.id + '">and the rest · ' + rest + " more →</button>"
@@ -158,7 +168,8 @@
     return '<article class="panel ' + p.state + (full ? " full" : "") + '" data-state="' + p.state + '" id="panel-' + p.id + '" aria-label="' + esc(p.title) + ", " + p.state + '">' +
       '<div class="panel-head"><h2>' + esc(p.title) + '</h2><span class="chip" data-age="' + esc(p.measured_at || "") + '" data-st="' + p.state + '">' + chipText(p) + "</span></div>" +
       figure + reason + body +
-      '<div class="panel-foot">' + more + extra + '<span class="road" title="' + esc(p.note || "which road answered") + '">road: ' + esc(p.road) + "</span></div></article>";
+      '<div class="panel-foot">' + more + extra + (p.pulled_at ? '<span class="fresh" data-pulled="' + esc(p.pulled_at) + '" title="when the mailbox itself was last read">' + pulledWords(p.pulled_at) + "</span>" : "") +
+      '<span class="road" title="' + esc(p.note || "which road answered") + '">road: ' + esc(p.road) + "</span></div></article>";
   }
   /* green = measured green and approved, as the server reads it (wires.second_click_reasons): no reason listed in
      act.why. "no gates" and "running" are amber, never green — a green that was not measured is not a green. */
@@ -177,8 +188,20 @@
     var act = r.act && ACTIONS[r.act.type];
     return '<li class="' + esc(r.tone || "") + (act ? " can" : "") + '"' + (act ? ' tabindex="0" role="button" data-p="' + esc(pid) + '" data-i="' + i + '" aria-haspopup="dialog"' : "") +
       '><span class="t" title="' + esc(r.text) + '">' + badge(r.state) + esc(r.text) +
-      '</span><span class="m" title="' + esc(r.meta) + '">' + esc(r.meta) + "</span>" + (act ? '<span class="go-ico" aria-hidden="true">›</span>' : "") + "</li>";
+      '</span><span class="m" title="' + esc(r.meta) + '">' + esc(r.meta) + "</span>" + (act ? quickHTML(r, pid, i) + '<span class="go-ico" aria-hidden="true">›</span>' : "") + "</li>";
   }
+  /* the row's own buttons: the acts marked quick, one click each (an act that needs words or a yes opens the sheet) */
+  function quickHTML(r, pid, i) {
+    var p = state.glance && state.glance.panels[pid], list;
+    try { list = ACTIONS[r.act.type](r.act, r, p); } catch (e) { return ""; }
+    var out = list.map(function (x, n) {
+      if (!x.quick || x.disabled) return "";
+      if (x.href) return '<a class="q" href="' + esc(x.href) + '" target="_blank" rel="noopener noreferrer" title="' + esc(x.label) + '">' + esc(x.quick) + " ↗</a>";
+      return '<button type="button" class="q' + (x.qtone ? " " + x.qtone : "") + '" data-q="' + n + '" data-qp="' + esc(pid) + '" data-qi="' + i + '" title="' + esc(x.label) + '">' + esc(x.quick) + "</button>";
+    }).join("");
+    return out ? '<span class="quick">' + out + "</span>" : "";
+  }
+  function pulledWords(iso) { var s = secs(iso); return s == null ? "" : "mail read " + ageWords(s) + " ago"; }
   function drawSentence(s) {
     var clauses = s.clauses.map(function (c) {
       var inner = esc(c.text), tone = c.tone ? " " + esc(c.tone) : "";
@@ -235,16 +258,78 @@
       : '<p class="quiet">nothing here — a quiet night</p>');
     var b = $("tab-badge"); b.hidden = !c.open_asks; b.textContent = c.open_asks || "";
   }
-  function drawSection(sec) {
+  function drawSection(sec, fresh) {
     var g = state.glance;
-    $("section-intro").innerHTML = '<p class="intro">' + esc(sec.intro || "") + "</p>";
+    if (fresh || !$("filter")) {
+      var isMail = sec.id === "mail";
+      $("section-intro").innerHTML = '<p class="intro">' + esc(sec.intro || "") + "</p>" +
+        '<div class="toolbar">' + (isMail ? '<div class="seg lanes" id="mail-lanes" role="tablist" aria-label="Mail lanes"></div>' : "") +
+        '<label class="sr" for="filter">Filter these rows</label><input id="filter" class="filter" type="search" autocomplete="off" placeholder="' +
+        (isMail ? "Search mail — a name, a subject" : "Filter these rows") + '  (f)" value="' + esc(state.filter) + '">' +
+        (isMail ? '<button type="button" class="ghost pull" id="mail-pull" title="Read the mailbox now (the import the clock runs four times a day)">↻ Check mail now</button>' +
+          '<span class="fresh" id="mail-fresh"></span>' : "") + "</div>";
+      $("filter").addEventListener("input", function () { state.filter = this.value; drawSection(sec, false); });
+      if (isMail) $("mail-pull").addEventListener("click", pullMail);
+    }
     if (!g) { $("section-grid").innerHTML = ""; return; }
+    if (sec.id === "mail" && g.panels.mail) { drawMail(g.panels.mail); return; }
     $("section-grid").innerHTML = (sec.panels || []).map(function (id) { return g.panels[id] ? panelHTML(g.panels[id], true) : ""; }).join("");
+  }
+
+  /* ── the mail section: an inbox with lanes ── */
+  var LANES = [["needs-you", "Needs you"], ["waiting-on-them", "Waiting on them"], ["answered", "Answered"], ["done", "Done"], ["all", "All"]];
+  function drawMail(p) {
+    var counts = p.counts || {}, lane = state.mailLane;
+    var hidden = function (r) { var k = hideKey(r); return k && state.hidden[k]; };
+    $("mail-lanes").innerHTML = LANES.map(function (l) {
+      var n = l[0] === "all" ? (p.rows || []).length : (p.rows || []).filter(function (r) { return r.act && r.act.lane === l[0] && !hidden(r); }).length;
+      return '<button type="button" role="tab" data-lane="' + l[0] + '" aria-selected="' + (lane === l[0]) + '">' + esc(l[1]) +
+        ' <b class="' + (l[0] === "needs-you" && n ? "hot" : "") + '">' + n + "</b></button>";
+    }).join("");
+    var fresh = $("mail-fresh");
+    if (fresh) { fresh.setAttribute("data-pulled", p.pulled_at || ""); fresh.textContent = state.pulling ? "checking the mailbox…" : pulledWords(p.pulled_at); }
+    var head = '<div class="panel-head"><h2>Mail</h2><span class="chip" data-age="' + esc(p.measured_at || "") + '" data-st="' + p.state + '">' + chipText(p) + "</span></div>";
+    if (p.state !== "live" && p.state !== "cached") {
+      $("section-grid").innerHTML = '<article class="panel full ' + p.state + '" id="panel-mail">' + head + '<div class="reason">' + esc(p.reason) + "</div></article>";
+      return;
+    }
+    var rows = (p.rows || []).map(function (r, i) { return { r: r, i: i }; }).filter(function (x) {
+      return x.r.act && (lane === "all" || x.r.act.lane === lane) && !hidden(x.r) && matches(x.r, state.filter);
+    });
+    var empty = state.filter ? "no thread matches “" + esc(state.filter) + "”" : lane === "needs-you" ? "Nothing needs you. The inbox is clear." : "nothing in this lane";
+    $("section-grid").innerHTML = '<article class="panel full mailbox ' + p.state + '" id="panel-mail">' + head +
+      (p.state === "cached" ? '<div class="reason">The door did not answer now: ' + esc(p.reason) + ". Showing its last answer.</div>" : "") +
+      (rows.length ? '<ul class="rows inbox">' + rows.map(function (x) { return mailRowHTML(x.r, x.i); }).join("") + "</ul>" : '<p class="quiet">' + empty + "</p>") +
+      '<div class="panel-foot"><span class="note">' + rows.length + " shown · " + esc(p.number) + " " + esc(p.unit) + '</span><span class="road" title="' + esc(p.note || "") + '">road: ' + esc(p.road) + "</span></div></article>";
+  }
+  function mailRowHTML(r, i) {
+    var a = r.act, who = a.who || r.text.split(" — ")[0], subj = a.subject || r.text;
+    var age = a["age"] == null ? "?" : a["age"] === 0 ? "today" : a["age"] + " d";
+    var sub = a.lane === "done" ? "done · " + (a.how || "handled") : (a.messages || 0) + " msg" + (a.handled ? " · handled" : "") + (a.lane !== state.mailLane ? " · " + a.lane.replace(/-/g, " ") : "");
+    return '<li class="can mrow' + (a.unread ? " unread" : "") + (r.tone ? " " + esc(r.tone) : "") + '" tabindex="0" role="button" data-p="mail" data-i="' + i + '" aria-haspopup="dialog">' +
+      '<span class="udot" aria-label="' + (a.unread ? "unread" : "read") + '"></span>' +
+      '<span class="who" title="' + esc(who) + '">' + esc(who) + "</span>" +
+      '<span class="subj" title="' + esc(subj) + '">' + esc(subj) + '<span class="sub">' + esc(sub) + "</span></span>" +
+      '<span class="age">' + esc(age) + "</span>" + quickHTML(r, "mail", i) + "</li>";
+  }
+  function pullMail() {
+    state.pulling = true; var f = $("mail-fresh"); if (f) f.textContent = "checking the mailbox…";
+    post("api/act", { kind: "mail.pull" }).then(function (res) {
+      toast(res.ok ? res.j.said : "Not checked — " + (res.j.reason || "the hall refused"), res.ok ? "" : "red");
+      setTimeout(function () { state.pulling = false; var g = state.glance; if (g && g.panels.mail && $("mail-fresh")) $("mail-fresh").textContent = pulledWords(g.panels.mail.pulled_at); }, res.ok ? 90000 : 0);
+    });
   }
   /* patch one panel where it is drawn, without redrawing the page */
   function patchPanel(view) {
     var g = state.glance; if (!g) return;
     g.panels[view.id] = view;
+    if (view.id === "mail") {
+      var t = Date.parse(view.measured_at || "");
+      Object.keys(state.hidden).forEach(function (k) { if (k.indexOf("mail:") === 0 && t >= state.hidden[k] - 1000) delete state.hidden[k]; });
+      if (view.pulled_at && state.pulling && secs(view.pulled_at) < 120) state.pulling = false;
+    }
+    var sec = SECTIONS.filter(function (s) { return s.route === state.route; })[0];
+    if (sec && (sec.panels || []).indexOf(view.id) >= 0) { drawSection(sec, false); drawMeta(); drawCounts(); return; }
     document.querySelectorAll("#panel-" + view.id).forEach(function (el) {
       var full = el.classList.contains("full");
       var tmp = document.createElement("div"); tmp.innerHTML = panelHTML(view, full);
@@ -255,6 +340,7 @@
     drawMeta(); drawCounts();
   }
   function tickAges() {
+    document.querySelectorAll("[data-pulled]").forEach(function (c) { if (!(state.pulling && c.id === "mail-fresh")) c.textContent = pulledWords(c.getAttribute("data-pulled")); });
     document.querySelectorAll(".chip[data-age]").forEach(function (c) {
       var st = c.getAttribute("data-st"); var iso = c.getAttribute("data-age");
       if (st === "live") c.textContent = "live · " + ageWords(secs(iso));
@@ -295,56 +381,63 @@
   function gmail(t) { return "https://mail.google.com/mail/u/0/#all/" + encodeURIComponent(t); }
   var ACTIONS = {
     alarm: function (a, r) { return [
-      { label: "Acknowledge", key: "a", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
-      { label: "Silence this key for 1 hour", key: "s", kind: "alarm.silence", body: { key: a.key, hours: 1, text: r.text }, hide: a.key },
+      { label: "Acknowledge", key: "a", quick: "Ack", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
+      { label: "Silence this key for 1 hour", key: "s", quick: "Mute 1 h", kind: "alarm.silence", body: { key: a.key, hours: 1, text: r.text }, hide: a.key },
       { label: "Silence this key for 1 day", kind: "alarm.silence", body: { key: a.key, hours: 24, text: r.text }, hide: a.key },
       { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: r.meta } },
       { label: "Open the source (the Runes line)", show: "The source: the Runes ledger ($YMIR_HOME/hodd/memory/runes_audit.md), carved by " + (a.actor || "?") + ".\n\n" + r.text + "\n\n" + r.meta }]; },
     wake: function (a, r) { return [
-      { label: "Acknowledge (leave the queue as it is; hide it here)", key: "a", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
+      { label: "Acknowledge (leave the queue as it is; hide it here)", key: "a", quick: "Ack", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
       { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: "a wake in the queue: " + r.meta } },
       { label: "Open the source (the wake line)", show: "The source: the wake queue (state/.wake-queue).\n\n" + r.text + "\n\n" + r.meta }]; },
     seat: function (a) { return [
-      a.pane ? { label: "Read its pane's last lines", kind: "seat.read", body: { machine: a.machine, pane: a.pane }, read: true }
+      a.pane ? { label: "Read its pane's last lines", quick: "Pane", kind: "seat.read", body: { machine: a.machine, pane: a.pane }, read: true }
              : { label: "Read its pane — no pane recorded for this arm", disabled: true },
       { label: "Send it a line (the arm wire)", input: "Your line to the arm holder on " + a.machine, kind: "seat.tell", body: { machine: a.machine } },
       { label: "Ask it to stop at a safe point", kind: "seat.stop", body: { machine: a.machine }, confirm: "Ask the arm holder on " + a.machine + " to stop at a safe point?" },
       { label: "Mention it in the council", room: a.seat || a.machine }]; },
     errand: function (a) { var list = [
-      { label: "Read its report", kind: "errand.report", body: { id: a.id }, read: true },
+      { label: "Read its report", quick: "Report", kind: "errand.report", body: { id: a.id }, read: true },
       { label: "Steer it — one line into its pane", input: "One line to " + a.id, kind: "errand.steer", body: { id: a.id, machine: a.machine } }];
       if (a.asks || a.word === "needs-decision") list.splice(1, 0, { label: "Read its question", kind: "errand.question", body: { id: a.id }, read: true },
         { label: "Answer its question", input: "Your answer to " + a.id, kind: "errand.answer", body: { id: a.id, machine: a.machine } });
       list.push({ label: "Close it as done", kind: "errand.close", body: { id: a.id, machine: a.machine, terminal: "done" }, confirm: "Close " + a.id + " as done?" },
         { label: "Close it as failed", kind: "errand.close", body: { id: a.id, machine: a.machine, terminal: "failed" }, confirm: "Close " + a.id + " as failed?" });
       return list; },
-    cron: function (a) { var list = [{ label: "Read " + a.machine + "'s cron log tail", kind: "cron.tail", body: { machine: a.machine }, read: true }];
+    cron: function (a) { var list = [{ label: "Read " + a.machine + "'s cron log tail", quick: "Log", kind: "cron.tail", body: { machine: a.machine }, read: true }];
       if (a.job) list.push({ label: "Run " + a.job + " now (an ask to that seat)", kind: "cron.run", body: { machine: a.machine, job: a.job }, confirm: "Ask " + a.machine + " to run " + a.job + " now?" });
       return list; },
     pr: function (a) { return [
-      { label: "Merge… (as you)", key: "m", merge: a },
-      a.url ? { label: "Open on GitHub", href: a.url } : { label: "Open on GitHub — no link", disabled: true },
+      { label: "Merge… (as you)", key: "m", quick: "Merge", qtone: "go", merge: a },
+      a.url ? { label: "Open on GitHub", quick: "GitHub", href: a.url } : { label: "Open on GitHub — no link", disabled: true },
       { label: "Ask the heart's keeper to judge it", kind: "pr.judge", body: { repo: a.repo, number: a.number } }]; },
     vexa: function (a) { return [
       { label: "Probe Vexa now", kind: "door.probe", body: { id: "vexa" } }]; },
     work: function (a) { return [
-      { label: "Read its claim", kind: "work.show", body: { key: a.key }, read: true },
+      { label: "Read its claim", quick: "Claim", kind: "work.show", body: { key: a.key }, read: true },
       { label: "Steer the holder — one line", input: "Your line to the holder on " + a.seat, kind: "work.steer", body: { key: a.key, seat: a.seat } },
       { label: "Release it (the holder lets go)", kind: "work.release", body: { key: a.key, seat: a.seat }, confirm: "Release the claim on " + a.key + "?" }]; },
-    mail: function (a) { return [
-      { label: "Open the thread in mail", href: gmail(a.thread) },
-      { label: "Done — handled it (one line how)", input: "How it was handled (e.g. answered by phone, filed in Archive/Clients)", kind: "mail.handle", body: { thread: a.thread }, confirm: "Mark " + a.subject + " as handled?" },
-      { label: "Mark it read (in the hall and in Gmail)", kind: "mail.read", body: { thread: a.thread } },
+    mail: function (a) {
+      var hk = "mail:" + a.thread, list = [];
+      if (a.lane === "done") list.push({ label: "Undo Done — back to its lane", quick: "Undo", kind: "mail.undo", body: { thread: a.thread } });
+      else list.push({ label: "Done — handled it (say how, or pick one)", key: "d", quick: "Done", qtone: "go", direct: { thread: a.thread, how: "handled" },
+        input: "How it was handled (e.g. answered by phone, filed in Clients)", optional: true,
+        presets: ["answered by phone", "answered in person", "no reply needed", "filed", "handled elsewhere"],
+        kind: "mail.handle", body: { thread: a.thread }, hide: hk });
+      list.push({ label: "Open the thread in Gmail", quick: "Open", href: gmail(a.thread) });
+      list.push(a.unread ? { label: "Mark it read", key: "r", quick: "Read", kind: "mail.read", body: { thread: a.thread }, unread: false }
+                         : { label: "Mark it unread", kind: "mail.unread", body: { thread: a.thread }, unread: true });
+      return list.concat([
       { label: "Make it a card on his board", kind: "card.make", body: { title: "Mail: " + a.subject, source: "mail thread " + a.thread } },
-      { label: "Ask for a draft reply (waits for your approval; nothing is sent)", input: "What the reply should say (optional)", optional: true, kind: "mail.draft", body: { thread: a.thread, subject: a.subject } }]; },
+      { label: "Ask for a draft reply (waits for your approval; nothing is sent)", input: "What the reply should say (optional)", optional: true, kind: "mail.draft", body: { thread: a.thread, subject: a.subject } }]); },
     card: function (a, r, p) {
       var states = (p && p.states) || [], members = (p && p.members) || [];
       return [
-        { label: "Tick it done", key: "x", kind: "card.tick", body: { id: a.id, seq: a.seq, state: a.state } },
+        { label: "Tick it done", key: "x", quick: "Tick", kind: "card.tick", body: { id: a.id, seq: a.seq, state: a.state } },
         { label: "Move it to…", select: states.map(function (s) { return [s.id, s.name]; }), field: "state", kind: "card.move", body: { id: a.id, seq: a.seq } },
         { label: "Assign it to…", select: members.map(function (m) { return [m.id, m.name]; }), field: "member", kind: "card.assign", body: { id: a.id, seq: a.seq } },
         { label: "Comment", input: "Your comment on the card", kind: "card.comment", body: { id: a.id, seq: a.seq } }]; },
-    door: function (a) { return [{ label: "Probe every door now", key: "p", kind: "door.probe", body: { id: a.id } }]; },
+    door: function (a) { return [{ label: "Probe every door now", key: "p", quick: "Probe", kind: "door.probe", body: { id: a.id } }]; },
     drift: function (a) { return [
       { label: "Ask " + a.machine + " to update its pin (build and flip a release from main)", kind: "seat.tell",
         body: { machine: a.machine, text: "update this seat's pin: build a release from origin/main and flip to it (bin/engine/release.sh), then say in the room what it runs now" },
@@ -382,11 +475,13 @@
     if (x.room) { closeSheet(); location.hash = "#room"; setTimeout(function () { var box = $("say"); box.value = (box.value.replace(/\s*$/, "") + " @" + x.room + " ").replace(/^\s+/, ""); syncWakes(); box.focus(); }, 60); return; }
     if (x.merge) return mergeForm(x.merge);
     if (x.input) {
-      form.innerHTML = '<label class="sr" for="act-text">' + esc(x.input) + '</label><textarea id="act-text" rows="3" placeholder="' + esc(x.input) + '"></textarea>' +
+      form.innerHTML = (x.presets ? '<div class="presets">' + x.presets.map(function (t) { return '<button type="button" class="ghost preset">' + esc(t) + "</button>"; }).join("") + "</div>" : "") +
+        '<label class="sr" for="act-text">' + esc(x.input) + '</label><textarea id="act-text" rows="3" placeholder="' + esc(x.input) + '"></textarea>' +
         '<div class="form-row"><button type="button" class="send" id="act-send">Send <kbd>Ctrl ↵</kbd></button><span class="note">' + esc(x.label) + "</span></div>";
       var ta = $("act-text"); ta.focus();
       var go = function () { var t = ta.value.trim(); if (!t && !x.optional) { ta.focus(); return; } fire(x, Object.assign({}, x.body, { text: t })); };
       $("act-send").onclick = go;
+      form.querySelectorAll(".preset").forEach(function (b) { b.onclick = function () { ta.value = b.textContent; go(); }; });
       ta.onkeydown = function (e) { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } };
       return;
     }
@@ -408,12 +503,14 @@
   function fire(x, body) {
     var row = current && current.row;
     if (x.hide) { state.hidden[x.hide] = Date.now(); redrawHidden(); }        // optimistic: the row leaves at once
+    if (typeof x.unread === "boolean" && row && row.act) { row.act.unread = x.unread; redrawHidden(); }
     if (!x.read) closeSheet();
     toast("sending — " + x.label.toLowerCase() + "…", "");
     return post("api/act", Object.assign({ kind: x.kind }, body)).then(function (res) {
       if (res.ok && x.read) { openSheet(res.j.said || "Read", '<pre class="lines">' + esc((res.j.lines || []).join("\n")) + "</pre>"); toast(res.j.said, ""); return; }
       if (res.ok) { toast(res.j.said || "done", "", res.j.undo); return; }
       if (x.hide) { delete state.hidden[x.hide]; redrawHidden(); }       // the door refused: put it back
+      if (typeof x.unread === "boolean" && row && row.act) { row.act.unread = !x.unread; redrawHidden(); }
       toast("Not done — " + (res.j.reason || "the hall refused"), res.j.state === "unconfigured" ? "amber" : "red");
     }).catch(function (e) {
       if (x.hide) { delete state.hidden[x.hide]; redrawHidden(); }
@@ -421,6 +518,15 @@
     });
   }
   function redrawHidden() { if (state.glance) drawGlance(); }
+  /* a row's own button: one click; an act that wants words, a choice or a yes opens the sheet at that act */
+  function quick(pid, i, n) {
+    var hit = rowOf(pid, i); if (!hit || !hit.r || !hit.r.act) return;
+    var list = ACTIONS[hit.r.act.type](hit.r.act, hit.r, hit.p), x = list[n]; if (!x) return;
+    current = { pid: pid, i: i, row: hit.r, list: list };
+    if (x.direct) return fire(x, x.direct);
+    if (x.input || x.select || x.confirm || x.merge || x.open || x.room || x.show) { openActions(pid, i); choose(n); return; }
+    fire(x, x.body);
+  }
 
   /* ── merge: one confirm that shows the gates and whose hand it is; anything but measured green and approved needs a second click ── */
   function mergeForm(a) {
@@ -681,17 +787,68 @@
     var a = hit.r.act, list = ACTIONS[a.type](a, hit.r, hit.p);
     var x = list.filter(function (y) { return y.key === kind; })[0]; if (!x) return false;
     current = { pid: li.getAttribute("data-p"), i: +li.getAttribute("data-i"), row: hit.r, list: list };
-    if (x.merge) { openActions(current.pid, current.i); choose(list.indexOf(x)); } else fire(x, x.body);
+    if (x.merge) { openActions(current.pid, current.i); choose(list.indexOf(x)); } else fire(x, x.direct || x.body);
     return true;
   }
   function helpSheet() {
     openSheet("The keys", '<ul class="keys">' + [["j / k", "next / previous row"], ["Enter", "open the row's actions"], ["1–9", "choose an action in the sheet"],
+      ["Ctrl K", "find anything — a row, a section, a command"], ["f", "filter the rows of this section"], ["d", "done: close the mail thread in focus"], ["r", "read: mark the mail thread in focus read"],
       ["a", "acknowledge the alarm in focus"], ["s", "silence it for an hour"], ["m", "merge the PR in focus (asks first)"], ["x", "tick the card in focus"], ["u", "undo the last act, while its toast shows"],
       ["g g · g r · g a · g b · g m · g c · g w · g d", "glance · room · alarms · board · mail · crons · work · doors"], ["/", "speak in the council"], ["Ctrl B", "narrow the rail"], ["Esc", "close"]]
       .map(function (k) { return "<li><kbd>" + esc(k[0]) + "</kbd> " + esc(k[1]) + "</li>"; }).join("") + "</ul>");
   }
 
+  /* ── find anything (Ctrl K): every section, every command, every row the hall holds ── */
+  var pal = { items: [], at: 0 };
+  function palCommands() {
+    var g = state.glance, list = SECTIONS.map(function (s) { return { kind: "go", label: "Go to " + s.label, sub: s.tip, run: function () { location.hash = "#" + s.route; } }; });
+    list.push({ kind: "do", label: "Check mail now", sub: "read the mailbox out of turn", run: pullMail });
+    list.push({ kind: "do", label: "Probe every door now", sub: "the Doors panel redraws when the answers are in", run: function () { fire({ label: "Probe the doors", kind: "door.probe" }, { id: "palette" }); } });
+    if (g && g.panels.prs && (g.panels.prs.rows || []).some(function (r) { return isGreen(r.act); })) list.push({ kind: "do", label: "Merge all green", sub: "each as you, only if still green", run: mergeGreen });
+    list.push({ kind: "do", label: "Speak in the council", sub: "the room's composer", run: function () { location.hash = "#room"; setTimeout(function () { $("say").focus(); }, 60); } });
+    list.push({ kind: "do", label: "Show the keys", sub: "every shortcut", run: helpSheet });
+    if (g) Object.keys(g.panels).forEach(function (pid) {
+      var p = g.panels[pid];
+      (p.rows || []).forEach(function (r, i) {
+        if (!r.act || !ACTIONS[r.act.type]) return;
+        list.push({ kind: "row", label: r.text, sub: p.title + " · " + r.meta, tone: r.tone, run: function () { openActions(pid, i); } });
+      });
+    });
+    return list;
+  }
+  function openPalette() {
+    $("palette").hidden = false; $("pal-scrim").hidden = false;
+    var box = $("pal-q"); box.value = ""; palDraw(); box.focus();
+  }
+  function closePalette() { $("palette").hidden = true; $("pal-scrim").hidden = true; }
+  function palDraw() {
+    var q = $("pal-q").value.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
+    var all = palCommands();
+    pal.items = (words.length ? all.filter(function (x) { var hay = (x.label + " " + x.sub).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); })
+      : all.filter(function (x) { return x.kind !== "row"; })).slice(0, 50);
+    pal.at = 0;
+    $("pal-list").innerHTML = pal.items.length ? pal.items.map(function (x, n) {
+      return '<li role="option" data-pal="' + n + '" class="' + esc(x.kind) + " " + esc(x.tone || "") + '"' + (n === 0 ? ' aria-selected="true"' : "") + '><span class="k">' +
+        (x.kind === "go" ? "go" : x.kind === "do" ? "do" : "row") + '</span><span class="t">' + esc(x.label) + '</span><span class="m">' + esc(x.sub || "") + "</span></li>";
+    }).join("") : '<li class="quiet">nothing matches</li>';
+  }
+  function palMove(step) {
+    var lis = $("pal-list").querySelectorAll("li[data-pal]"); if (!lis.length) return;
+    pal.at = Math.max(0, Math.min(lis.length - 1, pal.at + step));
+    lis.forEach(function (li, n) { if (n === pal.at) { li.setAttribute("aria-selected", "true"); li.scrollIntoView({ block: "nearest" }); } else li.removeAttribute("aria-selected"); });
+  }
+  function palPick(n) { var x = pal.items[n]; if (!x) return; closePalette(); x.run(); }
+  function palKey(e) {
+    if (e.key === "Escape") { e.preventDefault(); closePalette(); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); palMove(1); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); palMove(-1); return; }
+    if (e.key === "Enter") { e.preventDefault(); palPick(pal.at); }
+  }
+
   /* ── wiring ── */
+  $("pal-q").addEventListener("input", palDraw);
+  $("pal-scrim").addEventListener("click", closePalette);
+  $("find-btn").addEventListener("click", openPalette);
   drawRail();
   setRail(store.get("rail") === "icons" ? "icons" : "full");
   $("rail-collapse").addEventListener("click", toggleRail);
@@ -710,6 +867,10 @@
   $("help-btn").addEventListener("click", helpSheet);
   document.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target : e.target.parentNode;
+    if (t.closest("a.q")) return;                                    // a link on the row opens itself, not the sheet
+    var q = t.closest("[data-q]"); if (q) { e.stopPropagation(); quick(q.getAttribute("data-qp"), +q.getAttribute("data-qi"), +q.getAttribute("data-q")); return; }
+    var lane = t.closest("[data-lane]"); if (lane) { state.mailLane = lane.getAttribute("data-lane"); store.set("mailLane", state.mailLane); var ms = SECTIONS.filter(function (s) { return s.id === "mail"; })[0]; drawSection(ms, false); return; }
+    var pal = t.closest("[data-pal]"); if (pal) { palPick(+pal.getAttribute("data-pal")); return; }
     var green = t.closest("[data-green]"); if (green) { mergeGreen(); return; }
     var more = t.closest("[data-panel]"); if (more) { openPanel(more.getAttribute("data-panel")); return; }
     var act = t.closest("button.act[data-n]"); if (act) { choose(+act.getAttribute("data-n")); return; }
@@ -733,7 +894,10 @@
   });
   document.addEventListener("keydown", function (e) {
     var typing = /^(TEXTAREA|INPUT|SELECT)$/.test((e.target && e.target.tagName) || "");
+    if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); if ($("palette").hidden) openPalette(); else closePalette(); return; }
+    if (!$("palette").hidden) { palKey(e); return; }
     if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) { e.preventDefault(); if (isPhone()) drawer(!shell.classList.contains("drawer-open")); else toggleRail(); return; }
+    if (e.key === "Escape" && e.target && e.target.id === "filter") { e.target.value = ""; state.filter = ""; e.target.blur(); var cs = SECTIONS.filter(function (x) { return x.route === state.route; })[0]; if (cs) drawSection(cs, false); return; }
     if (e.key === "Escape") { if (!$("sheet").hidden) closeSheet(); else if (shell.classList.contains("drawer-open")) drawer(false); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Enter" && e.target.classList && (e.target.classList.contains("msg") || e.target.classList.contains("can"))) { e.preventDefault(); e.target.click(); return; }
@@ -748,9 +912,10 @@
     if (e.key === "j") { e.preventDefault(); focusRow(1); return; }
     if (e.key === "k") { e.preventDefault(); focusRow(-1); return; }
     if (e.key === "?") { e.preventDefault(); helpSheet(); return; }
+    if (e.key === "f" && $("filter") && !$("view-section").hidden) { e.preventDefault(); $("filter").focus(); $("filter").select(); return; }
     if (e.key === "/") { e.preventDefault(); location.hash = "#room"; setTimeout(function () { $("say").focus(); }, 50); return; }
     if (e.key === "u" && state.undo) { e.preventDefault(); doUndo(state.undo); state.undo = null; return; }
-    if (/^[asmxp]$/.test(e.key) && rowKey(e.key)) e.preventDefault();
+    if (/^[asmxpdr]$/.test(e.key) && rowKey(e.key)) e.preventDefault();
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", fitKeyboard);

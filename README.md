@@ -36,17 +36,30 @@ what was sent and where, with an undo where the door has one. The full table is 
 
 - **Alarm:** acknowledge · silence 1 h / 1 day · make it a card · open the source. **Seat:** read its pane · send it a
   line · ask it to stop at a safe point. **Errand:** read report · answer its question · steer · close.
-  **Cron:** log tail · run it now. **Mail:** open · make it a card · ask for a draft reply. **Card:** tick · move ·
+  **Cron:** log tail · run it now. **Mail:** done (one line how, or a preset) · read · undo · open · make it a card ·
+  ask for a draft reply. **Card:** tick · move ·
   assign · comment. **Door:** probe now. **Council:** reply · mention · ask the council.
 - **PR: merge.** A click by him is his seal. The merge runs `gh pr merge --match-head-commit <the sha he saw>` under
   **his** login only (`VALASKJALF_MERGE_LOGIN`); any other login is refused, and the button says whose it found. Only
   a PR with gates **measured** green and an approved review merges on one click. A red, pending or unmeasured gate
   (*no gates* is amber), a missing approval or a conflict needs a second *merge anyway*; a draft is never merged.
   *Merge all green* re-checks each PR on the server and merges only the measured green, approved ones.
+- **One click.** The commonest act on each kind of row is a button on the row itself (*Ack* · *Mute 1 h* · *Done* ·
+  *Read* · *Merge* · *Report* · *Log* · *Tick* · *Probe*), shown on hover and focus, always on touch. An act that needs
+  words, a choice or a yes opens the sheet at that act; *Done* on the row closes with "handled" and offers an undo.
 - **Never from the page:** deleting anything, sending mail, or acting as anyone but him.
 
+**Sections are one wide column with a filter** (`f`). **Mail is an inbox:** lanes (*Needs you · Waiting on them ·
+Answered · Done · All*) with counts, a search, an unread dot, and **Check mail now**, which runs the import job out of
+turn (`bin/time/nornir-job-gna-mail.sh`). The toolbar and the Mail panel say when the mailbox itself was last read.
+Done and Read are marks through Ymir's `bin/mail/handle.sh` (append-only); new mail reopens either.
+
+**Find anything** (`Ctrl K`): every section, every command (check mail, probe the doors, merge all green, speak) and
+every row the hall holds; Enter opens the row's actions.
+
 **Keys:** `j`/`k` move between rows · Enter open · `1`–`9` choose · `a` acknowledge · `s` silence · `m` merge ·
-`x` tick · `u` undo · `g` then `g r a b m c w d` to go · `/` speak · `?` the keys.
+`x` tick · `d` done · `r` read · `u` undo · `f` filter · `Ctrl K` find anything · `g` then `g r a b m c w d` to go ·
+`/` speak · `?` the keys.
 
 ## The four states
 
@@ -95,7 +108,7 @@ does not answer keeps its last answer, marked silent with its age.
 | Now | the notify Runes (HIGH · CRITICAL, 24 h) and `state/.wake-queue` | plan 333's events store is not written yet; acknowledged and silenced keys are Runes too |
 | Repeats | the notify Runes, 7 days, grouped by their words | what keeps ringing: first seen, last seen, count |
 | Workers | every seat's errands, through the collector; `state/*.status` here when no seat answers | done-but-not-pushed and over-the-WIP-limit rows are bronze |
-| Mail | `bin/mail/threads.sh --json` | Gná's lanes: needs you · waiting on them · answered |
+| Mail | `bin/mail/threads.sh --json` · `state/gna-mail-last-run.json` | Gná's lanes: needs you · waiting on them · answered · done (marked in the last 30 days); when the mailbox was last read |
 | Pull requests | `gh pr list --json` for each repo in `VALASKJALF_GITHUB_REPOS` | gates from the status rollup; green and approved is bronze (it waits for his merge) |
 | Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout | fetched at most every 15 min, never against local `main` |
 | Crons | each seat's `nornir-cron-start.sh --status` and its `cron.log`, through the seat door | next run and exit codes are not written by the clock yet |
