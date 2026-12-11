@@ -676,9 +676,12 @@ def read_doors() -> dict:
     # anything answers behind each. A tower that does not answer is one amber row, never a silent omission.
     try:
         tun = read_tower("tunnels")
+        # Counted apart: tunnels added into `bad` made the header read "18 of 5 doors".
+        if rows:
+            unit += f" · tunnels: {tun['number']} {tun['unit']}"
+        else:
+            bad, unit = tun["number"], f"{tun['unit']} · tunnels: the register declares no door"
         rows += tun["rows"]
-        bad += tun["number"]
-        unit += f" · tunnels: {tun['unit']}"
         note += " · tunnels from the watchtower"
     except DoorError as exc:
         rows.append({"text": "tunnels — unmeasured", "meta": exc.reason, "tone": "amber"})

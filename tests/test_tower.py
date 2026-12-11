@@ -113,6 +113,14 @@ class TowerDoors(unittest.TestCase):
         self.assertEqual(r["number"], 1)
         self.assertIn("tunnels:", r["unit"])
 
+    def test_tunnels_are_never_counted_as_doors(self):
+        with open(os.path.join(os.environ["GIMLE_YMIR_ROOT"], "bin", "fleet", "public-surfaces.py"), "w") as fh:
+            fh.write("import json; print(json.dumps({'services': {'one': 'http://127.0.0.1:%d'}}))\n" % free_port())
+        Tower.answers = {"/doors/tunnels": (200, TUNNELS)}
+        r = wires.read_doors()
+        self.assertEqual(r["number"], 1, "one door is down; the dead tunnel is not a second door")
+        self.assertEqual(r["unit"], "of 1 doors not answering · tunnels: 1 of 2 tunnels on this machine dead or empty")
+
     def test_doors_without_a_tower_says_tunnels_unmeasured(self):
         Tower.answers = {"/doors/tunnels": (503, {"error": "cloudflared is not installed here"})}
         r = wires.read_doors()
