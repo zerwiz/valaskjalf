@@ -326,7 +326,9 @@ class SeatStates(Clean):
         gone = {"machine": "host-b", "answer": "silent", "reason": "its road did not open (ssh)",
                 "doc": {"measured_epoch": now - 600, "holder": {"seat": "Bo", "state": "idle", "why": ""},
                         "errands": [], "finished": []}}
-        doors.COLLECTOR.result, doors.COLLECTOR.at = {"seats": [live, gone], "measured": now}, now
+        # stubbed, not seeded: a hall thread left by an earlier test may collect again at any moment
+        self.addCleanup(setattr, doors.COLLECTOR, "read", doors.COLLECTOR.read)
+        doors.COLLECTOR.read = lambda: {"seats": [live, gone], "measured": now}
         f = doors.read_seats_fleet()
         rows = {r["machine"]: r for r in f["rows"]}
         self.assertEqual(rows["host-a"]["state"], "working")
