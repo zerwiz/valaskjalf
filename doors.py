@@ -29,6 +29,7 @@ import re
 import datetime as _dt_quiet
 import shlex
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, wait
 import threading
 import time
 import urllib.request
@@ -226,10 +227,18 @@ class Collector:
     door handed on stdin — fixed arguments, the same road arm-send.sh takes, and nothing the page shows ever
     becomes part of the command. A seat that does not answer is SILENT with its last good answer and its age,
     never a zero and never the ssh error text (which carries an address). A seat the registry marks `dark` is
-    asked once an hour, not every cycle."""
+    asked once an hour, not every cycle, and a seat whose road failed is asked again after 2, then 5, then every
+    10 minutes."""
+
+    BACKOFF = (120, 300, 600)
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.reading = threading.Lock()        # one collection at a time: a second reader takes its answer
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="valaskjalf-seat")
+        self.failed: dict[str, dict] = {}      # seat → {"n": failures in a row, "until": epoch, "reason": …}
+        self.here_stale = False
+        self.here_at = 0.0
         self.good: dict[str, dict] = {}
         self.last: dict[str, dict] = {}
         self.asked: dict[str, float] = {}
@@ -267,11 +276,33 @@ class Collector:
         doc["road"] = "door"
         return doc
 
-    def read(self) -> dict:
-        every = float(os.environ.get("VALASKJALF_COLLECT_SECONDS", "30"))
+    def stale_here(self) -> None:
+        """This seat's records moved. Only this seat is read again; no road is opened for it."""
+        self.here_stale = True
+
+    def _reread_here(self, here: str) -> None:
+        gap = float(os.environ.get("VALASKJALF_HERE_SECONDS", "10"))
+        if not self.here_stale or time.time() - self.here_at < gap:
+            return
+        self.here_stale, self.here_at = False, time.time()
+        try:
+            doc = self._ask(here, {}, here)
+        except Exception:  # noqa: BLE001 — the last answer stands until the next full read
+            return
         with self.lock:
-            if self.result and time.time() - self.at < every:
-                return self.result
+            self.good[here] = doc
+            seats = [dict(s, doc=doc, answer="live") if s["machine"] == here else s for s in self.result["seats"]]
+            self.result = dict(self.result, seats=seats)
+
+    def read(self) -> dict:
+        with self.reading:
+            return self._read()
+
+    def _read(self) -> dict:
+        every = float(os.environ.get("VALASKJALF_COLLECT_SECONDS", "30"))
+        if self.result and time.time() - self.at < every:
+            self._reread_here(here_name())
+            return self.result
         hosts = fleet_registry()
         here = os.uname().nodename.split(".")[0]
         names = [n for n, h in hosts.items() if isinstance(h, dict) and
@@ -279,7 +310,7 @@ class Collector:
         if here not in names:
             names.append(here)
         now = time.time()
-        jobs, seats = [], {}
+        seats: dict = {}
 
         def one(n):
             h = hosts.get(n) or {}
@@ -287,23 +318,33 @@ class Collector:
             if dark and n != here and now - self.asked.get(n, 0) < 3600:
                 seats[n] = {"answer": "skip", "reason": "the registry marks it dark; asked once an hour"}
                 return
+            fail = self.failed.get(n)
+            if fail and n != here and now < fail["until"]:
+                seats[n] = {"answer": "silent", "reason": fail["reason"],
+                            "retry": f"asked again in {age_words(fail['until'] - now)}"}
+                return
             self.asked[n] = now
             try:
                 doc = self._ask(n, h, here)
                 with self.lock:
                     self.good[n] = doc
+                self.failed.pop(n, None)
                 seats[n] = {"answer": "live"}
+                return
             except DoorError as exc:
-                seats[n] = {"answer": "silent", "reason": exc.reason}
+                reason = exc.reason
             except Exception as exc:  # noqa: BLE001 — a seat's bug is a silent seat, never a dead hall
-                seats[n] = {"answer": "silent", "reason": f"its answer could not be read ({exc.__class__.__name__})"}
+                reason = f"its answer could not be read ({exc.__class__.__name__})"
+            seats[n] = {"answer": "silent", "reason": reason}
+            if n != here:
+                k = (fail or {}).get("n", 0)
+                self.failed[n] = {"n": k + 1, "reason": reason,
+                                  "until": time.time() + self.BACKOFF[min(k, len(self.BACKOFF) - 1)]}
+                seats[n]["retry"] = f"asked again in {age_words(self.BACKOFF[min(k, len(self.BACKOFF) - 1)])}"
 
-        for n in names:
-            t = threading.Thread(target=one, args=(n,), daemon=True)
-            t.start()
-            jobs.append(t)
-        for t in jobs:
-            t.join(float(os.environ.get("VALASKJALF_SEAT_TIMEOUT", "25")) + 5)
+        wait([self.pool.submit(one, n) for n in names],
+             timeout=2 * float(os.environ.get("VALASKJALF_SEAT_TIMEOUT", "25")) + 5)
+        self.here_stale, self.here_at = False, time.time()
         out = []
         for n in sorted(names):
             got = seats.get(n) or {"answer": "silent", "reason": "the ask did not return"}

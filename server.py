@@ -52,6 +52,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -109,6 +110,14 @@ class Hub:
                     pass
 
 
+# With no page open, only the panels that feed the alarms and the morning sentence are read, and rarely.
+RESTING = ("fleet", "now", "workers", "mail", "prs")
+
+
+def rest_every() -> float:
+    return float(os.environ.get("VALASKJALF_REST_SECONDS", "300"))
+
+
 def watch_targets() -> dict:
     """source name → the files whose change re-reads the panels built from it."""
     home = doors.ymir_home()
@@ -138,6 +147,28 @@ def _stamp(pattern: str):
     return tuple(sorted(marks))
 
 
+def fetch_if_awaiting_an_answer(window: float = 3600) -> bool:
+    """His ask from the last hour has no answer yet: fetch the home now rather than wait for the room's timer."""
+    home, speaker = doors.ymir_home(), os.environ.get("VALASKJALF_ROOM_SPEAKER", "").strip()
+    if not home or not speaker:
+        return False
+    try:
+        room = doors.read_room()
+    except doors.DoorError:
+        return False
+    answered = {ln["answers"] for ln in room["lines"] if ln["answers"]}
+    since = _dt.datetime.fromtimestamp(time.time() - window, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not any(ln["from"] == speaker and ln["ask_id"] and ln["ask_id"] not in answered and ln["ts"] >= since
+               for ln in room["lines"]):
+        return False
+    try:
+        subprocess.run(["git", "-C", home, "fetch", "-q", "origin", "main"], capture_output=True, timeout=30,
+                       stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return True
+
+
 class Hall:
     """The board of panels, the background refresher, the source watcher and the event hub."""
 
@@ -150,10 +181,26 @@ class Hall:
         self.lock = threading.Lock()
         self.stamps: dict = {}
         self.room_version = 0
+        self.seen = 0.0                  # when a page last asked for anything
+        self.fetched = 0.0
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="valaskjalf-panel")
         board.listeners.append(self._changed)
         if start:
             threading.Thread(target=self._loop, daemon=True, name="valaskjalf-refresh").start()
             threading.Thread(target=self._watch, daemon=True, name="valaskjalf-watch").start()
+
+    # ── is anybody looking? ──
+    def watched(self) -> bool:
+        return bool(self.hub.subs) or time.time() - self.seen < 60
+
+    def touch(self) -> None:
+        """A page asked. When it is the first after a rest, every panel is read at once."""
+        resting = not self.watched()
+        self.seen = time.time()
+        if resting:
+            doors.COLLECTOR.at = 0.0
+            with self.lock:
+                self.next_at = {pid: 0.0 for pid in doors.PANELS}
 
     # ── pushes ──
     def _changed(self, pid: str, changed: bool) -> None:
@@ -176,12 +223,17 @@ class Hall:
                     continue
                 self.busy.add(pid)
                 self.next_at[pid] = time.time() + doors.PANELS[pid]["every"]
-            threading.Thread(target=self._one, args=(pid,), daemon=True).start()
+            self.pool.submit(self._one, pid)
 
     def _watch(self) -> None:
         every = float(os.environ.get("VALASKJALF_WATCH_SECONDS", "0.5"))
         first = True
         while True:
+            if not self.watched():        # nobody to tell: the rest clock reads what the alarms need
+                self.stamps.clear()
+                first = True
+                time.sleep(0.2)
+                continue
             for name, pattern in watch_targets().items():
                 stamp = _stamp(pattern)
                 if self.stamps.get(name) != stamp:
@@ -197,22 +249,35 @@ class Hall:
             self.hub.publish("room-changed", {"version": self.room_version})
             self.hub.publish("sentence", self.sentence())
             return
-        if name in ("status", "fleet"):
-            doors.COLLECTOR.at = 0.0      # the seats' answer is stale the moment a status line lands
+        if name == "status":
+            doors.COLLECTOR.stale_here()  # workers write status lines all day: re-read this seat, open no road
+        if name == "fleet":
+            doors.COLLECTOR.at = 0.0
         self.kick(*[pid for pid, meta in doors.PANELS.items() if name in meta.get("sources", [])])
 
     def _loop(self):
         while True:
-            now = time.time()
-            for pid, meta in doors.PANELS.items():
-                with self.lock:
-                    due = now >= self.next_at[pid] and pid not in self.busy
-                    if due:
-                        self.busy.add(pid)
-                        self.next_at[pid] = now + meta["every"]
-                if due:
-                    threading.Thread(target=self._one, args=(pid,), daemon=True).start()
+            self.tick(time.time())
             time.sleep(1)
+
+    def tick(self, now: float) -> list[str]:
+        """Start every panel that is due. With a page open: each on its own clock. Resting: the alarm panels only."""
+        watched, started = self.watched(), []
+        for pid, meta in doors.PANELS.items():
+            if not watched and pid not in RESTING:
+                continue
+            with self.lock:
+                due = now >= self.next_at[pid] and pid not in self.busy
+                if due:
+                    self.busy.add(pid)
+                    self.next_at[pid] = now + (meta["every"] if watched else max(meta["every"], rest_every()))
+            if due:
+                started.append(pid)
+                self.pool.submit(self._one, pid)
+        if watched and now - self.fetched >= 20:
+            self.fetched = now
+            self.pool.submit(fetch_if_awaiting_an_answer)
+        return started
 
     def _one(self, pid):
         try:
@@ -486,6 +551,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "text/plain", b"ok")
         if self._person() is None:
             return
+        if path.startswith("/api/") or path in ("/", "/index.html", "/room", "/glance"):
+            HALL.touch()
         if path in ("/", "/index.html", "/room", "/glance"):
             return self._file("index.html")
         if path.startswith("/static/"):
