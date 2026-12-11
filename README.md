@@ -26,7 +26,9 @@ The page holds one `EventSource` on `api/stream`. While a page is open, a watche
 queue, the Runes, the status shelf, the room, the mail store, the fleet registry) and re-reads exactly the panels
 built from what changed. A folder of many files is listed only when its own change time moved, or once a minute;
 between those, only the files touched in the last hour are read. The Rune log is read from where the last read
-stopped. Every other door keeps its own short clock. A changed panel is pushed whole; a re-measured
+stopped, and the room only when a line lands or `origin/main` moves. Every other door keeps its own short clock; a
+door that hangs (it did not answer within its timeout) is asked again after 2, 4, 8 … times its clock, at most every
+10 minutes, and its panel says when. A changed panel is pushed whole; a re-measured
 one sends its new time, and every age on the page ticks each second. The top bar says which road the page hears
 on: *live stream*, or *polling every 15 s (stream shut)*, the fallback that runs only while the stream is shut.
 
@@ -188,6 +190,12 @@ node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --live     # 39
                                                                             # clickable, the action sheet, the merge
                                                                             # confirm (never clicked), the toast
 python3 apps/valaskjalf/tests/fixture_hall.py <dir>   # a hall of invented names, for shots that may be published
+python3 apps/valaskjalf/tests/test_light.py           # the Rune log, the watcher, the room, a door that hangs, and a
+                                                      # one-minute budget run (VALASKJALF_BUDGET_MINUTES)
+python3 apps/valaskjalf/tests/budget.py               # the budget: ten minutes at rest, no page open, against the
+                                                      # real home; under 150 MB and 2 % of a core, else exit 1
+python3 apps/valaskjalf/tests/budget.py --watched     # the same with one page open; the budget is for rest,
+                                                      # so with a page open read its numbers, not its exit code
 ```
 
 The screenshot proof needs a browser automation library and a browser. `SHOTS_CHROMIUM` names a browser binary
