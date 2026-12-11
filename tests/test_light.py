@@ -181,6 +181,50 @@ class Room(unittest.TestCase):
         self.assertEqual([ln["text"] for ln in again["lines"]], ["morning", "a second line"])
 
 
+class SlowDoor(unittest.TestCase):
+    """A door that hangs is asked less often: 2, 4, 8 … times its clock, at most every 10 minutes."""
+
+    def setUp(self):
+        import doors
+        self.doors = doors
+        self.answers = []
+        doors.PANELS["slowpoke"] = {"title": "Slow", "every": 60, "depth": "section", "sources": [],
+                                    "read": lambda: self.answers.pop(0)()}
+
+    def tearDown(self):
+        self.doors.PANELS.pop("slowpoke", None)
+
+    def hang(self):
+        raise self.doors.DoorError("down", "claim.sh did not answer within 30s")
+
+    def test_a_hanging_door_backs_off_and_an_answer_resets_it(self):
+        board = self.doors.Board("")
+        self.answers = [self.hang, self.hang, self.hang, self.hang, self.hang, lambda: {"number": 1, "rows": []}]
+        waits = []
+        for _ in range(5):
+            t = time.time()
+            board.refresh("slowpoke")
+            waits.append(round(board.fail["slowpoke"]["retry_at"] - t))
+        self.assertEqual(waits, [120, 240, 480, 600, 600])
+        self.assertIn("asked again in", board.view("slowpoke")["reason"])
+        board.refresh("slowpoke")
+        self.assertNotIn("slowpoke", board.slow)
+        self.assertEqual(board.view("slowpoke")["state"], "live")
+
+    def test_the_hall_waits_out_the_back_off(self):
+        board = self.doors.Board("")
+        self.answers = [self.hang]
+        hall = server.Hall(board, start=False)
+        hall._one("slowpoke")
+        self.assertGreaterEqual(hall.next_at["slowpoke"], time.time() + 115)
+
+    def test_a_door_that_refuses_does_not_back_off(self):
+        board = self.doors.Board("")
+        self.answers = [lambda: (_ for _ in ()).throw(self.doors.DoorError("down", "claim.sh exited 1"))]
+        board.refresh("slowpoke")
+        self.assertIsNone(board.fail["slowpoke"]["retry_at"])
+
+
 class Budget(unittest.TestCase):
     """Plan 408 D8: under 150 MB and 2 % of a core at rest. The full ten minutes: `python3 tests/budget.py`.
     Here a short run on an empty home, set by VALASKJALF_BUDGET_MINUTES (default 1)."""

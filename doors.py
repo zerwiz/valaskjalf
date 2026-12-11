@@ -781,6 +781,7 @@ class Board:
         self.last_ok: dict[str, bool] = {}
         self.sig: dict[str, str] = {}
         self.listeners: list = []          # f(pid, changed: bool) — the event stream listens here
+        self.slow: dict[str, int] = {}      # pid → timeouts in a row: a door that hangs is asked less often
         self.path = os.path.join(state_dir, "cache.json") if state_dir else ""
         if self.path:
             try:
@@ -806,8 +807,18 @@ class Board:
         try:
             result = read_panel(pid)
         except DoorError as exc:
+            reason, retry = exc.reason, None
             with self.lock:
-                self.fail[pid] = {"state": exc.state, "reason": exc.reason, "at": time.time()}
+                if "did not answer within" in reason:
+                    # a door that hangs costs its whole timeout every turn (claim.sh: 3 s of CPU, 30 s, each minute):
+                    # it is asked again after 2, 4, 8 … times its clock, at most every 10 minutes
+                    n = self.slow[pid] = self.slow.get(pid, 0) + 1
+                    wait = min(600.0, PANELS[pid]["every"] * 2 ** n)
+                    retry = time.time() + wait
+                    reason += f"; asked again in {age_words(wait)}"
+                else:
+                    self.slow.pop(pid, None)
+                self.fail[pid] = {"state": exc.state, "reason": reason, "at": time.time(), "retry_at": retry}
                 self.last_ok[pid] = False
             return
         except Exception as exc:  # noqa: BLE001 — a reader's bug is a down panel, never a dead hall
@@ -820,6 +831,7 @@ class Board:
             self.good[pid] = dict(result, measured=time.time())
             self.last_ok[pid] = True
             self.fail.pop(pid, None)
+            self.slow.pop(pid, None)
         self._save()
 
     def _save(self) -> None:

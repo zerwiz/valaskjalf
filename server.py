@@ -335,7 +335,10 @@ class Hall:
         try:
             self.board.refresh(pid)
         finally:
+            retry = (self.board.fail.get(pid) or {}).get("retry_at")
             with self.lock:
+                if retry:                       # a door that hung waits its turn, out of the clock
+                    self.next_at[pid] = max(self.next_at.get(pid, 0.0), retry)
                 self.busy.discard(pid)
                 again = pid in self.again
                 self.again.discard(pid)
