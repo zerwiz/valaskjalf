@@ -178,7 +178,7 @@
     var green = (p.rows || []).filter(function (r) { return isGreen(r.act); });
     return green.length ? '<button class="more go" type="button" data-green="1">merge all green · ' + green.length + "</button>" : "";
   }
-  var STATE_WORDS = { held: 1, idle: 1, working: 1, silent: 1, "asked-to-stop": 1, asleep: 1, unmeasured: 1, wip: 1, finished: 1 };
+  var STATE_WORDS = { held: 1, idle: 1, working: 1, silent: 1, "asked-to-stop": 1, asleep: 1, unmeasured: 1, wip: 1, finished: 1, off: 1 };
   function badge(st) {
     if (!STATE_WORDS[st]) return "";
     var word = st === "wip" ? "over wip" : st === "finished" ? "unpushed" : st;
