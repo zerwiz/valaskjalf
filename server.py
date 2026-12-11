@@ -19,8 +19,9 @@ four JSON doors. It trusts the identity the gate has already established, passed
                                (VALASKJALF_ROOM_SPEAKER), each @mention handed to that seat's arm holder
     POST /api/act              one click: {kind, …} through an existing door, one Rune each (acts.py)
 
-REAL TIME. The page holds one EventSource. A watcher polls the mtimes of the home's records every half second
-(the wake queue, the Runes, the status shelf, the room, the mail store, the fleet registry) and re-reads exactly
+REAL TIME. The page holds one EventSource. While a page is open, a watcher looks at the home's records every 2 s
+(the wake queue, the Runes, the status shelf, the room, the mail store, the fleet registry; a folder's own change
+time first, its files only when they may have moved, see Watch) and re-reads exactly
 the panels built from what changed; every other door is re-read on its own short clock. A panel whose content
 changed is pushed whole (`event: panel`); one that only re-measured sends its new time (`event: measured`).
 A comment line every 15 s keeps proxies from closing the stream. No framework, no dependency: the stdlib server
@@ -134,17 +135,64 @@ def watch_targets() -> dict:
     return out
 
 
-def _stamp(pattern: str):
-    import glob as _glob
-    paths = _glob.glob(pattern) if any(c in pattern for c in "*?[") else [pattern]
-    marks = []
-    for p in paths:
+class Watch:
+    """Has a source moved since the last look? Cheap enough to ask every 2 s for an empty room.
+
+    A single file is one stat. A folder of many (`state/*.status`: 150 live among 2,000 entries) is not listed on
+    every look: its own change time is read first, and it is listed again only when it moved (a file came or went)
+    or every `VALASKJALF_WATCH_SWEEP_SECONDS` (60). Between sweeps only the files touched in the last
+    `VALASKJALF_WATCH_HOT_SECONDS` (3600) are read, because an append in place does not move the folder. A file
+    quiet for longer is still seen, at the next sweep. Measured on a busy seat: listing and reading every status
+    file took 7 ms a look; this takes well under one."""
+
+    def __init__(self, pattern: str):
+        self.pattern = pattern
+        self.many = any(c in pattern for c in "*?[")
+        self.folder = os.path.dirname(pattern)
+        self.marks: dict[str, tuple] = {}
+        self.folder_mark = None
+        self.swept = 0.0
+        self.hot: list[str] = []
+
+    @staticmethod
+    def _mark(path: str):
         try:
-            st = os.stat(p)
-            marks.append((p, st.st_mtime_ns, st.st_size))
+            st = os.stat(path)
+            return st.st_mtime_ns, st.st_size
         except OSError:
-            continue
-    return tuple(sorted(marks))
+            return None
+
+    def moved(self, now: float | None = None) -> bool:
+        """True when anything under the pattern changed since the last call (the first call only learns)."""
+        now = time.time() if now is None else now
+        first = not self.swept
+        if not self.many:
+            mark = self._mark(self.pattern)
+            changed = mark != self.marks.get(self.pattern)
+            self.marks[self.pattern] = mark
+            self.swept = self.swept or now
+            return changed and not first
+        import glob as _glob
+        folder = self._mark(self.folder)
+        sweep_every = float(os.environ.get("VALASKJALF_WATCH_SWEEP_SECONDS", "60"))
+        if first or folder != self.folder_mark or now - self.swept >= sweep_every:
+            self.folder_mark, self.swept = folder, now
+            marks = {p: m for p in _glob.glob(self.pattern) if (m := self._mark(p)) is not None}
+            changed = marks != self.marks
+            self.marks = marks
+            hot_after = (now - float(os.environ.get("VALASKJALF_WATCH_HOT_SECONDS", "3600"))) * 1e9
+            self.hot = [p for p, m in marks.items() if m[0] >= hot_after]
+            return changed and not first
+        changed = False
+        for p in self.hot:
+            mark = self._mark(p)
+            if mark != self.marks.get(p):
+                changed = True
+                if mark is None:
+                    self.marks.pop(p, None)
+                else:
+                    self.marks[p] = mark
+        return changed
 
 
 def fetch_if_awaiting_an_answer(window: float = 3600) -> bool:
@@ -179,7 +227,7 @@ class Hall:
         self.busy: set[str] = set()
         self.again: set[str] = set()
         self.lock = threading.Lock()
-        self.stamps: dict = {}
+        self.watches: dict[str, Watch] = {}
         self.room_version = 0
         self.seen = 0.0                  # when a page last asked for anything
         self.fetched = 0.0
@@ -226,22 +274,26 @@ class Hall:
             self.pool.submit(self._one, pid)
 
     def _watch(self) -> None:
-        every = float(os.environ.get("VALASKJALF_WATCH_SECONDS", "0.5"))
-        first = True
+        every = float(os.environ.get("VALASKJALF_WATCH_SECONDS", "2"))
         while True:
             if not self.watched():        # nobody to tell: the rest clock reads what the alarms need
-                self.stamps.clear()
-                first = True
-                time.sleep(0.2)
+                self.watches.clear()
+                time.sleep(0.5)
                 continue
-            for name, pattern in watch_targets().items():
-                stamp = _stamp(pattern)
-                if self.stamps.get(name) != stamp:
-                    self.stamps[name] = stamp
-                    if not first:
-                        self.source_changed(name)
-            first = False
+            for name in self.look():
+                self.source_changed(name)
             time.sleep(every)
+
+    def look(self, now: float | None = None) -> list[str]:
+        """The sources that moved since the last look. A source seen for the first time only learns its marks."""
+        moved = []
+        for name, pattern in watch_targets().items():
+            w = self.watches.get(name)
+            if w is None or w.pattern != pattern:
+                w = self.watches[name] = Watch(pattern)
+            if w.moved(now):
+                moved.append(name)
+        return moved
 
     def source_changed(self, name: str) -> None:
         if name in ("room", "room-upstream"):

@@ -22,9 +22,11 @@ Mail, Crons, Work (pull requests · workers · drift) and Doors.
 
 ## Live
 
-The page holds one `EventSource` on `api/stream`. A watcher checks the home's records every half second (the wake
+The page holds one `EventSource` on `api/stream`. While a page is open, a watcher checks the home's records every 2 s (the wake
 queue, the Runes, the status shelf, the room, the mail store, the fleet registry) and re-reads exactly the panels
-built from what changed. Every other door keeps its own short clock. A changed panel is pushed whole; a re-measured
+built from what changed. A folder of many files is listed only when its own change time moved, or once a minute;
+between those, only the files touched in the last hour are read. The Rune log is read from where the last read
+stopped. Every other door keeps its own short clock. A changed panel is pushed whole; a re-measured
 one sends its new time, and every age on the page ticks each second. The top bar says which road the page hears
 on: *live stream*, or *polling every 15 s (stream shut)*, the fallback that runs only while the stream is shut.
 
@@ -158,7 +160,7 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); only `PLANE_API_TOKEN` and `PLANE_API_BASE` are kept, in memory |
 | `VALASKJALF_REST_SECONDS` · `VALASKJALF_HERE_SECONDS` | `300` · `10` | the clock with no page open; how often a status change may re-read this seat |
 | `VEXA_URL` · `VEXA_ADMIN_KEY` | (none) | Vexa on this server (loopback only) and its key |
-| `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `0.5` · `15` | how often the records are checked; the stream's keep-alive |
+| `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `2` · `15` | how often the records are checked while a page is open; the stream's keep-alive |
 | `VALASKJALF_DOOR_<ID>` | (none) | a JSON door that serves panel `<id>` |
 | `VALASKJALF_HIMINBJORG_URL` | `http://127.0.0.1:3896` | the watchtower (Himinbjörg) whose doors serve Services and the tunnel rows in Doors |
 | `VALASKJALF_WIP_LIMIT` | `3` | errands working at once on one seat before it is a bronze row |

@@ -78,32 +78,76 @@ def runes_path() -> str:
     return path
 
 
-_RCACHE: dict = {"key": None, "rows": []}
+_RCACHE: dict = {"key": None, "file": None, "offset": 0, "rows": [], "sizes": [], "bytes": 0, "snap": []}
 _RLOCK = threading.Lock()
 
 
+def _parse_rune(raw: str) -> dict | None:
+    if not raw.startswith("{"):
+        return None
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    d["epoch"] = doors.parse_iso(d.get("timestamp", "")) or 0
+    if d.get("event") == "notify":          # what the alarm panels ask of every notify line, worked out once
+        msg = str(d.get("message", ""))
+        m = LEVEL.search(msg[:80])
+        d["_notify"] = (m.group(1) if m else "", alarm_key(f"{d.get('actor', '')} {msg}"), is_pr_notice(msg))
+    return d
+
+
 def runes(tail_bytes: int = 4 << 20) -> list[dict]:
-    """The ledger's JSON lines (the last 4 MB), parsed once per change of the file."""
+    """The ledger's JSON lines, a window of its last `tail_bytes` (4 MB).
+
+    The ledger is append-only, so it is read from where the last read stopped: only the new lines are parsed, and
+    the oldest fall out of the window as new ones come in. A file that shrank or was replaced (a new inode: a
+    checkout, a merge, a move) is read again from its tail. A line still being written (no newline yet) waits for
+    the next read. Measured on the hall's machine (plan 408 D): the whole 4.6 MB parse took 0.36 s on every change."""
     path = runes_path()
     st = os.stat(path)
-    key = (st.st_mtime_ns, st.st_size)
+    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     with _RLOCK:
-        if _RCACHE["key"] == key:
-            return _RCACHE["rows"]
-    rows = []
-    for raw in doors.read_tail(path, tail_bytes):
-        if not raw.startswith("{"):
-            continue
+        c = _RCACHE
+        if c["key"] == key:
+            return c["snap"]
+        start = c["offset"]
+        if c["file"] != (st.st_dev, st.st_ino) or st.st_size < start or not start:
+            start = max(0, st.st_size - tail_bytes)        # a new file, or one that shrank: read its tail again
+            c.update(file=(st.st_dev, st.st_ino), rows=[], sizes=[], bytes=0)
+            cut = start > 0                                # the first line of a tail is cut in two: drop it
+        else:
+            cut = False
         try:
-            d = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(d, dict):
-            d["epoch"] = doors.parse_iso(d.get("timestamp", "")) or 0
-            rows.append(d)
-    with _RLOCK:
-        _RCACHE.update(key=key, rows=rows)
-    return rows
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                data = fh.read(st.st_size - start)
+        except OSError:
+            return c["snap"]
+        end = data.rfind(b"\n") + 1                        # only whole lines; a half-written one waits
+        data = data[:end]
+        if cut:
+            nl = data.find(b"\n") + 1
+            data, start = data[nl:], start + nl
+        rows, sizes = c["rows"], c["sizes"]
+        for raw in data.split(b"\n"):
+            if not raw:
+                continue
+            d = _parse_rune(raw.decode("utf-8", "replace"))
+            if d is not None:
+                rows.append(d)
+                sizes.append(len(raw) + 1)
+                c["bytes"] += len(raw) + 1
+        drop = 0
+        while c["bytes"] > tail_bytes and drop < len(sizes):
+            c["bytes"] -= sizes[drop]
+            drop += 1
+        if drop:
+            del rows[:drop], sizes[:drop]
+        c.update(key=key, offset=start + len(data), snap=list(rows))
+        return c["snap"]
 
 
 def alarm_key(text: str) -> str:
@@ -152,11 +196,13 @@ def notify_rows(rows: list[dict], *, pr_notices: bool = False) -> list[dict]:
         if r.get("event") != "notify":
             continue
         msg = str(r.get("message", ""))
-        if not pr_notices and is_pr_notice(msg):
+        level, key, pr = r.get("_notify") or (None, None, None)
+        if level is None:                    # a row not read through runes() (a test hands its own)
+            m = LEVEL.search(msg[:80])
+            level, key, pr = m.group(1) if m else "", alarm_key(f"{r.get('actor', '')} {msg}"), is_pr_notice(msg)
+        if not pr_notices and pr:
             continue
-        m = LEVEL.search(msg[:80])
-        out.append({"epoch": r["epoch"], "level": m.group(1) if m else "", "actor": str(r.get("actor", "")),
-                    "text": msg, "key": alarm_key(f"{r.get('actor', '')} {msg}")})
+        out.append({"epoch": r["epoch"], "level": level, "actor": str(r.get("actor", "")), "text": msg, "key": key})
     return out
 
 
