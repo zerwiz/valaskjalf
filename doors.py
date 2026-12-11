@@ -912,6 +912,33 @@ def room_dir() -> str:
     return os.path.join(home, "hodd", "rooms", "the-fleet") if home else ""
 
 
+_UPSTREAM: dict = {}
+
+
+def room_upstream(path: str) -> dict:
+    """speaker file → its raw lines on origin/main. A seat's answer is pushed there; this machine's tree may be
+    behind it (its own logs stand in the way of a merge), and the room must not wait for that. Read-only, and
+    re-read only when origin/main moved."""
+    def git(*args: str) -> str:
+        p = subprocess.run(["git", "-C", path, *args], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            raise OSError("git")
+        return p.stdout.decode("utf-8", "replace")
+    try:
+        sha = git("rev-parse", "--verify", "-q", "refs/remotes/origin/main").strip()
+        hit = _UPSTREAM.get(path)
+        if hit and hit[0] == sha:
+            return hit[1]
+        files = {}
+        for name in git("ls-tree", "--name-only", sha, "./").splitlines():
+            if name.endswith(".jsonl") and "/" not in name:
+                files[name] = git("show", f"{sha}:./{name}").split("\n")
+        _UPSTREAM[path] = (sha, files)
+        return files
+    except (OSError, subprocess.TimeoutExpired):
+        return {}                                    # not a clone, or no origin: this machine's files are the room
+
+
 def read_room(limit: int = 300) -> dict:
     path = room_dir()
     if not path:
@@ -919,20 +946,26 @@ def read_room(limit: int = 300) -> dict:
     if not os.path.isdir(path):
         raise DoorError("down", "the room's directory ($YMIR_HOME/hodd/rooms/the-fleet) is absent")
     lines = []
-    for file in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
-        speaker_file = os.path.basename(file)[: -len(".jsonl")]
-        try:
-            with open(file, encoding="utf-8", errors="replace") as fh:
-                for n, raw in enumerate(fh, 1):
-                    try:
-                        doc = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(doc, dict):
-                        continue
-                    lines.append(_room_line(doc, speaker_file, n))
-        except OSError:
-            continue
+    local = {os.path.basename(f) for f in glob.glob(os.path.join(path, "*.jsonl"))}
+    upstream = room_upstream(path)
+    for name in sorted(local | set(upstream)):
+        speaker_file = name[: -len(".jsonl")]
+        raws: list[str] = []
+        if name in local:
+            try:
+                with open(os.path.join(path, name), encoding="utf-8", errors="replace") as fh:
+                    raws = fh.read().split("\n")
+            except OSError:
+                pass
+        seen = set(raws)
+        raws += [r for r in upstream.get(name, []) if r not in seen]
+        for n, raw in enumerate(raws, 1):
+            try:
+                doc = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(doc, dict):
+                lines.append(_room_line(doc, speaker_file, n))
     lines.sort(key=lambda x: x["ts"] or "")
     # the quiet speakers (machine chatter, e.g. review-watch's 'asks the lock owner'): shown only while fresh, and their
     # asks never count as his open asks (2026-11-22, the Allfather: 565 stale lines buried the room)
@@ -971,6 +1004,6 @@ def _room_line(doc: dict, speaker_file: str, n: int) -> dict:
     return {"id": f"{speaker_file}:{n}", "ts": str(doc.get("ts") or ""), "from": str(doc.get("from") or speaker_file),
             "machine": str(doc.get("machine") or doc.get("seat") or ""),
             "harness": str(doc.get("harness") or ""),
-            "text": text, "reply_to": doc.get("reply_to"),
+            "text": text, "reply_to": doc.get("reply_to"), "person": bool(doc.get("person")),
             "ask_id": ask.group(1) if ask and not ans else "", "answers": ans.group(1) if ans else "",
             "verdict": verdict, "mentions": re.findall(r"@([\wæœøåöäþðáéíóúý-]+)", text, re.I)}

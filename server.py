@@ -115,6 +115,7 @@ def watch_targets() -> dict:
     out: dict = {"room": os.path.join(doors.room_dir(), "*.jsonl")} if doors.room_dir() else {}
     if home:
         out.update({
+            "room-upstream": os.path.join(home, ".git", "refs", "remotes", "origin", "main"),
             "wakes": os.path.join(home, "state", ".wake-queue"),
             "runes": os.path.join(home, "hodd", "memory", "runes_audit.md"),
             "status": os.path.join(home, "state", "*.status"),
@@ -191,7 +192,7 @@ class Hall:
             time.sleep(every)
 
     def source_changed(self, name: str) -> None:
-        if name == "room":
+        if name in ("room", "room-upstream"):
             self.room_version += 1
             self.hub.publish("room-changed", {"version": self.room_version})
             self.hub.publish("sentence", self.sentence())
@@ -342,11 +343,61 @@ def mention_machines(mentions: list[str]) -> dict:
     return {m: seats.get(fold(m), "") for m in mentions}
 
 
+def helm_name() -> str:
+    """The name this seat's helm answers to, from the roster; the machine's own name when the roster has none."""
+    here = acts.here()
+    try:
+        import yaml  # noqa: PLC0415
+        roster = yaml.safe_load(open(os.path.join(doors.ymir_home(), "hodd", "identity", "seats.yaml"), encoding="utf-8")) or {}
+        return str((roster.get("seats") or {}).get(here, {}).get("primary") or here)
+    except Exception:  # noqa: BLE001
+        return here
+
+
+def wake_body(text: str, ask_id: str) -> str:
+    """What the named seat reads. It must say where the answer goes: he is reading the room, not their terminal, and
+    the wire appends its own `answer with one command` line, which reaches a wake queue and never the room."""
+    head = "you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet)"
+    answer = f"answers {ask_id}: <your answer>" if ask_id else "<your answer>"
+    how = ("ANSWER IN THE ROOM — he reads Valaskjálf, not your terminal, and a `tell` does not reach it. In your home, "
+           "append one line to $YMIR_HOME/hodd/rooms/the-fleet/<your-seat>.jsonl: "
+           f'{{"ts":"<now, UTC, ...Z>","from":"<your-seat>","text":"{answer}"}} '
+           'then: bash $HOME/ymir-runtime/bin/vault/home-sync.sh ship "room: <your-seat> answers" '
+           "hodd/rooms/the-fleet/<your-seat>.jsonl")
+    return f"{head}: {text[:600]} — {how}"
+
+
+_CARRY: dict = {"state": "", "at": ""}
+
+
+def carry(argv: list[str]) -> None:
+    """Take his line to the other seats. A push can take a minute, so it never holds his click."""
+    try:
+        subprocess.run(argv, capture_output=True, timeout=180, stdin=subprocess.DEVNULL, check=True)
+        _CARRY.update(state="carried", at=doors.now_iso())
+    except (OSError, subprocess.SubprocessError):
+        _CARRY.update(state="failed", at=doors.now_iso())
+        acts.rune("say", "his council line was NOT carried to the other seats: VALASKJALF_ROOM_SYNC failed")
+    if HALL:
+        HALL.source_changed("room")
+
+
+def room_view() -> dict:
+    try:
+        return dict(doors.read_room(), state="live", room_door=room_writer() != "", room_road=room_writer(),
+                    carry=dict(_CARRY))
+    except doors.DoorError as exc:
+        return {"state": exc.state, "reason": exc.reason, "lines": [], "asks": [], "speakers": [], "count": None}
+
+
 def say(person: str, text: str, mentions: list[str], reply_to: str | None = None, ask: bool = False) -> tuple[int, dict]:
     """His line in the council. A declared door wins (VALASKJALF_ROOM_DOOR); else the hall is the one writer of his
     own room file (VALASKJALF_ROOM_SPEAKER) — one writer per file, so nothing collides — and each @mention is handed
     to that seat's arm holder through the arm wire. Without either, the composer keeps the draft and says why."""
     road = room_writer()
+    unnamed = road == "file" and not mentions
+    if unnamed:
+        mentions = [helm_name()]       # a line with no name still reaches someone: this seat's own helm
     if mentions and road == "file":
         ask = True          # a line to a seat carries an ask id, so the holder's RECEIVED comes back as its answer (plan 334 E)
     if ask:
@@ -377,20 +428,19 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     except OSError as exc:
         return 502, {"state": "down", "reason": f"his room file could not be written ({exc.__class__.__name__})"}
-    woke, missed, waiting = [], [], []
-    for name, machine in mention_machines(mentions).items():
+    woke, quiet, missed, waiting = [], [], [], []
+    aid = (re.search(r"\[ask (ask-[0-9TZ]+-[0-9a-f]+)\]", text) or [None, ""])[1]
+    body = wake_body(text, aid)
+    found = mention_machines(mentions)
+    if unnamed:
+        found = {name: machine or acts.here() for name, machine in found.items()}
+    for name, machine in found.items():
         if not machine:
             missed.append(f"@{name} (no seat by that name)")
             continue
         try:
-            aid = (re.search(r"\[ask (ask-[0-9TZ]+-[0-9a-f]+)\]", text) or [None, ""])[1]
-            reply = (f" — RECEIPT owed (plan 350 B): append one line to $YMIR_HOME/hodd/rooms/the-fleet/<your-seat>.jsonl — "
-                     f'{{"ts":"<now Z>","from":"<your-seat>","text":"answers {aid}: RECEIVED — <what you will do>"}}'
-                     " — then ship it with bin/vault/home-sync.sh ship") if aid else \
-                    " — answer in the room"
-            body = f"you were named in the council ($YMIR_HOME/hodd/rooms/the-fleet): {text[:600]}" + reply
-            acts.arm_send(machine, body)
-            woke.append(f"@{name}")
+            handed = acts.arm_send(machine, body)
+            (quiet if acts.QUIET in str(handed) else woke).append(f"@{name}")
         except acts.Refused as exc:
             if "no arm is held" in exc.reason or "exit 3" in exc.reason or exc.code in (502, 504):
                 queue_wake(machine, body, name)          # the arm is away for a moment: wait for it, never drop the line
@@ -398,19 +448,20 @@ def say(person: str, text: str, mentions: list[str], reply_to: str | None = None
             else:
                 missed.append(f"@{name} ({exc.reason[:80]})")
     sync = os.environ.get("VALASKJALF_ROOM_SYNC", "").strip()
-    synced = ""
     if sync:
-        try:
-            subprocess.run(shlex.split(sync), capture_output=True, timeout=60, stdin=subprocess.DEVNULL, check=True)
-            synced = " · carried to the fleet"
-        except (OSError, subprocess.SubprocessError):
-            synced = " · NOT carried yet (VALASKJALF_ROOM_SYNC failed)"
+        _CARRY.update(state="carrying", at=doors.now_iso())
+        threading.Thread(target=carry, args=(shlex.split(sync),), daemon=True, name="room-carry").start()
     acts.rune("say", f"a line in the council{' (an ask)' if ask else ''}: {text[:300]}"
-                     + (f" · woke {', '.join(woke)}" if woke else ""))
-    said = "your line is in the room" + synced + (f" · wakes handed to {', '.join(woke)}" if woke else "") + \
+                     + (f" · woke {', '.join(woke)}" if woke else "")
+                     + (f" · queued for {', '.join(quiet)}" if quiet else ""))
+    said = "your line is in the room" + (" · carrying it to the other seats" if sync else "") + \
+        (" · you named nobody, so it went to this seat's helm" if unnamed else "") + \
+        (f" · wakes handed to {', '.join(woke)}" if woke else "") + \
+        (f" · queued for {', '.join(quiet)} — {acts.QUIET}" if quiet else "") + \
         (f" · waiting for {', '.join(waiting)} — their arm is away a moment; the wake goes the instant it returns" if waiting else "") + \
         (f" · not woken: {'; '.join(missed)}" if missed else "")
-    return 200, {"state": "sent", "mentions": mentions, "woke": woke, "waiting": waiting, "missed": missed, "said": said}
+    return 200, {"state": "sent", "mentions": mentions, "woke": woke, "queued": quiet, "waiting": waiting,
+                 "missed": missed, "said": said}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -451,12 +502,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/merge-identity":
             return self._json(200, acts.merge_identity())
         if path == "/api/room":
-            try:
-                return self._json(200, dict(doors.read_room(), state="live", room_door=room_writer() != "",
-                                            room_road=room_writer()))
-            except doors.DoorError as exc:
-                return self._json(200, {"state": exc.state, "reason": exc.reason, "lines": [], "asks": [],
-                                        "speakers": [], "count": None})
+            return self._json(200, room_view())
         return self._send(404, "text/plain", b"not found")
 
     def do_POST(self):  # noqa: N802
@@ -523,12 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif event in ("panel", "measured", "sentence") and "glance" in topics:
                     out(event, data)
                 elif event == "room-changed" and "room" in topics:
-                    try:
-                        out("room", dict(doors.read_room(), state="live", room_door=room_writer() != "",
-                                         room_road=room_writer()))
-                    except doors.DoorError as exc:
-                        out("room", {"state": exc.state, "reason": exc.reason, "lines": [], "asks": [],
-                                     "speakers": [], "count": None})
+                    out("room", room_view())
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:

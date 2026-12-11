@@ -628,7 +628,9 @@
       $("asks").innerHTML = "";
       return;
     }
+    var carried = { carrying: " · carrying your line to the other seats…", failed: " · your last line did NOT reach the other seats" };
     $("room-meta").textContent = r.count + " lines · " + r.asks.length + " answered asks · " + r.open_asks + " unanswered" +
+      ((r.carry && carried[r.carry.state]) || "") +
       (r.room_road ? " · your line: " + (r.room_road === "file" ? "your own room file" : "the room's door") : " · no writer here");
     var list = $("messages"), atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     list.innerHTML = r.lines.slice(-120).map(msgHTML).join("");

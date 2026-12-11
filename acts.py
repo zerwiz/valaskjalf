@@ -138,8 +138,14 @@ def text_of(body: dict, limit: int = 2000) -> str:
     return t
 
 
+QUIET = "its session has no wake road: it reads the line at its next turn"
+
+
 def arm_send(machine: str, line: str) -> str:
-    run(["bash", door("fleet", "arm-send.sh"), machine, signed(line)], timeout=60)
+    out = run(["bash", door("fleet", "arm-send.sh"), machine, signed(line)], timeout=60)
+    # `rodd-arm tell` queues the line and then says whether anything will wake the holder to read it
+    if "no wake road" in out or "queued, not seen" in out:
+        return f"queued for the arm holder on {machine}, but {QUIET}"
     return f"handed to the arm holder on {machine}"
 
 
