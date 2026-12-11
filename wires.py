@@ -255,12 +255,16 @@ def read_work() -> dict:
         rows.append({"text": f"{key} — {role} on {seat}",
                      "meta": f"errand {errand} · {state}" + (f" · {age} ago" if age and age != "—" else "")
                              + (" · stale — offered, not stolen" if stale else ""),
-                     "tone": "red" if state == "stale" else "amber" if state == "released" else "",
+                     "tone": "amber" if stale else "",
                      "act": {"type": "work", "key": key, "role": role, "seat": seat, "state": state}})
     if not rows:
         raise DoorError("down", "claim.sh listed no claims")
-    return {"number": len(rows),
-            "unit": f"claims held across the fleet · {sum(1 for r in rows if 'stale' not in r['meta'])} live",
+    # a claim nobody has touched in hours is a leftover, not work: it is listed after, and never counted as held
+    rows.sort(key=lambda r: r["act"]["state"] in ("stale", "released"))
+    held = sum(1 for r in rows if r["act"]["state"] not in ("stale", "released"))
+    left = len(rows) - held
+    return {"number": held,
+            "unit": "claims held now" + (f" · {left} stale left behind" if left else ""),
             "rows": rows,
             "note": "one claim per task, shared by the fleet (plan 343.12); a stale claim is offered, never stolen"}
 

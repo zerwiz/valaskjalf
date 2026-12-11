@@ -277,6 +277,16 @@ def card_comment(body, kick):
 
 
 # ── seats ────────────────────────────────────────────────────────────────────────────────────────────
+def seat_road(body, kick):
+    """Why a seat's road is down: the house's own fleet status for that one machine. Reads only."""
+    m = want_machine(body)
+    try:
+        out = run(["bash", door("fleet", "fleet-status.sh"), m], timeout=45)
+    except Refused as exc:
+        out = exc.reason
+    return {"said": f"fleet-status.sh {m}", "lines": redact(out).strip().splitlines()[-30:]}
+
+
 def seat_read(body, kick):
     m = want_machine(body)
     pane = want(body, "pane", PANE, "the pane")
@@ -641,7 +651,7 @@ ACTS = {
     "alarm.ack": alarm_ack, "alarm.silence": alarm_silence, "alarm.unack": alarm_unack,
     "card.make": card_make, "card.tick": card_tick, "card.move": card_move, "card.assign": card_assign,
     "card.comment": card_comment,
-    "seat.read": seat_read, "seat.tell": seat_tell, "seat.stop": seat_stop,
+    "seat.road": seat_road, "seat.read": seat_read, "seat.tell": seat_tell, "seat.stop": seat_stop,
     "errand.report": errand_report, "errand.question": errand_question, "errand.steer": errand_steer,
     "errand.answer": errand_answer, "errand.close": errand_close,
     "cron.tail": cron_tail, "cron.run": cron_run,
@@ -652,7 +662,7 @@ ACTS = {
     "door.probe": door_probe,
 }
 
-READS = {"seat.read", "errand.report", "errand.question", "cron.tail"}
+READS = {"seat.road", "seat.read", "errand.report", "errand.question", "cron.tail"}
 _ONE = threading.Lock()   # one act at a time: two clicks never race through the same door
 
 

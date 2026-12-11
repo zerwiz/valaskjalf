@@ -231,7 +231,7 @@ kbd{font-family:var(--f-mono);font-size:10px;border:1px solid var(--line-2);bord
 .st{display:inline-block;margin-right:6px;padding:0 6px;border-radius:4px;border:1px solid var(--line-2);font-family:var(--f-mono);
   font-size:10px;letter-spacing:.06em;line-height:16px;color:var(--bone-dim);text-transform:lowercase;vertical-align:1px}
 .st-working{color:var(--bone);border-color:var(--bone-faint)}
-.st-idle{color:var(--bone-faint)}
+.st-idle,.st-held{color:var(--bone-faint)}
 .st-silent,.st-unmeasured{color:var(--amber);border-color:var(--amber)}
 .st-asked-to-stop,.st-wip,.st-finished{color:var(--bronze);border-color:var(--bronze)}
 .st-asleep{color:var(--red);border-color:var(--red)}

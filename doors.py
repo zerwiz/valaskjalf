@@ -163,7 +163,7 @@ def clean_door(doc, source: str) -> dict:
             continue
         row = {"text": redact(r.get("text", "")), "meta": redact(r.get("meta", "")),
                "tone": r.get("tone", "") if r.get("tone") in ("bronze", "amber", "red") else ""}
-        if r.get("state") in ("idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished"):
+        if r.get("state") in ("held", "idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished"):
             row["state"] = r["state"]
         act = r.get("act")
         if isinstance(act, dict) and act.get("type") in ACT_TYPES:     # what the row IS; acts.py validates every field
@@ -194,7 +194,7 @@ def json_door(env_key: str, timeout: float = 20) -> dict:
 
 # ── The collector: every seat's door, asked over the road the fleet already has ──────────────────────
 SEAT_DOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seatdoor.py")
-SEAT_STATES = ("idle", "working", "silent", "asked-to-stop", "asleep")
+SEAT_STATES = ("held", "idle", "working", "silent", "asked-to-stop", "asleep")
 
 
 def wip_limit() -> int:
@@ -368,8 +368,11 @@ def holder_row(seat: dict, now: float) -> dict:
                 "machine": n, "act": {"type": "seat", "machine": n, "seat": "", "pane": "", "state": "silent"}}
     if seat["answer"] != "live":
         age = f"; last answer {age_words(now - doc['measured_epoch'])} ago" if doc else "; never answered"
+        if seat.get("retry"):
+            age += f"; {seat['retry']}"
         who = (doc or {}).get("holder") or {}
-        return {"text": f"{n} — {who.get('seat') or 'unnamed'}", "meta": f"silent · {seat['reason']}{age}",
+        road = f"road: ssh to {n}, as the fleet registry names it (bin/fleet/fleet-status.sh {n} says why)"
+        return {"text": f"{n} — {who.get('seat') or 'unnamed'}", "meta": f"silent · {seat['reason']}{age} · {road}",
                 "tone": "amber", "state": "silent", "machine": n, "seat": who.get("seat", ""),
                 "act": {"type": "seat", "machine": n, "seat": who.get("seat", ""), "pane": who.get("pane", ""),
                         "state": "silent"}}
@@ -392,10 +395,10 @@ def read_seats_fleet() -> dict:
     rows = [holder_row(s, now) for s in col["seats"]]
     if not any(s["answer"] == "live" for s in col["seats"]):
         raise DoorError("down", "no seat's door answered this cycle")
-    order = {"asked-to-stop": 0, "silent": 1, "asleep": 2, "unmeasured": 3, "working": 4, "idle": 5}
+    order = {"asked-to-stop": 0, "silent": 1, "asleep": 2, "unmeasured": 3, "working": 4, "idle": 5, "held": 6}
     rows.sort(key=lambda r: (order.get(r["state"], 9), r["text"]))
     counts = {s: sum(1 for r in rows if r["state"] == s) for s in SEAT_STATES + ("unmeasured",)}
-    held = sum(1 for r in rows if r["state"] in ("idle", "working", "asked-to-stop"))
+    held = sum(1 for r in rows if r["state"] in ("held", "idle", "working", "asked-to-stop"))
     roads = sorted({s["doc"].get("road", "?") for s in col["seats"] if s["answer"] == "live" and s.get("doc")})
     return {"number": held, "unit": "arm holders at the helm · " +
             " · ".join(f"{v} {k}" for k, v in counts.items() if v),
@@ -616,22 +619,33 @@ def read_drift() -> dict:
         {"text": f"origin/main {head}", "meta": fetched, "tone": "amber" if "failed" in fetched else "",
          "act": {"type": "drift", "machine": here_name(), "behind": behind}},
     ]
-    here = os.uname().nodename.split(".")[0]
-    seen = False
-    for seat in (COLLECTOR.result or {}).get("seats", []):
+    here = here_name()
+    others = [s for s in (COLLECTOR.result or {}).get("seats", []) if s["machine"] != here]
+    for seat in others:
         h = (seat.get("doc") or {}).get("holder") or {}
-        if seat["machine"] == here or not h.get("pin"):
+        name, theirs = seat["machine"], str(h.get("pin") or "")
+        stale = "" if seat["answer"] == "live" else "seat silent, its last known pin · "
+        count = None
+        if re.fullmatch(r"[0-9a-f]{7,40}", theirs):
+            try:
+                count = int(run_door(["git", "-C", checkout, "rev-list", "--count", f"{theirs}..origin/main"],
+                                     timeout=15).strip())
+            except (DoorError, ValueError):
+                count = None
+        if count is None:
+            why = (f"its pin {theirs[:12]} is not a commit this checkout knows" if theirs
+                   else "it reported no pin")
+            rows.append({"text": f"{name} — not checked", "meta": f"{stale}{why}", "tone": "amber",
+                         "act": {"type": "panel", "panel": "fleet"}})
             continue
-        seen = True
-        rows.append({"text": f"{seat['machine']} pin {h['pin'][:12]}",
-                     "meta": f"{h.get('behind') or '?'} behind, as the seat counts it (its own main, maybe unfetched)",
-                     "tone": "amber" if h.get("behind") not in ("", "0", None) else "",
-                     "act": {"type": "drift", "machine": seat["machine"], "behind": h.get("behind")}})
-    if not seen:
+        rows.append({"text": f"{name} pin {theirs[:12]}", "meta": f"{stale}{count} behind origin/main",
+                     "tone": "amber" if count or stale else "",
+                     "act": {"type": "drift", "machine": name, "behind": count}})
+    if not others:
         rows.append({"text": "the other seats", "meta": "not measured yet — the collector has not read them",
                      "tone": "", "act": {"type": "panel", "panel": "fleet"}})
-    return {"number": behind, "unit": "commits behind origin/main", "rows": rows,
-            "note": "counted with git rev-list against origin/main, never local main"}
+    return {"number": behind, "unit": "commits behind origin/main, this seat", "rows": rows,
+            "note": "every seat's pin counted here against the origin/main this hall fetched, never a seat's own count"}
 
 
 _FETCH = {"at": 0.0, "ok": False, "lock": threading.Lock()}
@@ -679,8 +693,14 @@ def read_crons() -> dict:
 
 
 def read_vexa() -> dict:
-    """Vexa (meeting bots and transcription) on the heart, read through its gateway."""
-    url = os.environ.get("VEXA_URL", "").strip() or "http://127.0.0.1:8056"
+    """Vexa (meeting bots and transcription), only when it runs on this server. Another company's server is never
+    asked; with no Vexa of our own the panel says it is owed, never red."""
+    url = os.environ.get("VEXA_URL", "").strip().rstrip("/")
+    if not url:
+        raise DoorError("unconfigured", "VEXA_URL — owed: where Gimlé's own Vexa runs is not decided yet "
+                                        "(plan 408, question 4)")
+    if not re.match(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", url):
+        raise DoorError("unconfigured", "VEXA_URL — owed: the hall reads only a Vexa on this server (loopback)")
     key = os.environ.get("VEXA_ADMIN_KEY", "").strip()
     if not key:
         raise DoorError("unconfigured", "VEXA_ADMIN_KEY — Vexa's admin key (in the vault, by name)")
@@ -913,7 +933,7 @@ def morning_sentence(views: dict[str, dict], name: str, hour: int) -> dict:
     fleet = views.get("fleet")
     if fleet and fleet["state"] in ("live", "cached") and fleet.get("counts"):
         c = fleet["counts"]
-        parts = [f"{c[k]} {k}" for k in ("working", "idle") if c.get(k)]
+        parts = [f"{c[k]} {k}" for k in ("working", "idle", "held") if c.get(k)]
         hard = [f"{c[k]} {'are' if c[k] != 1 else 'is'} {k}" for k in ("silent", "asleep") if c.get(k)]
         text = (", ".join(parts) or "no seat at the helm") + (" at the helm" if parts else "")
         if c.get("unmeasured"):

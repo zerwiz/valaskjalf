@@ -178,7 +178,7 @@
     var green = (p.rows || []).filter(function (r) { return isGreen(r.act); });
     return green.length ? '<button class="more go" type="button" data-green="1">merge all green · ' + green.length + "</button>" : "";
   }
-  var STATE_WORDS = { idle: 1, working: 1, silent: 1, "asked-to-stop": 1, asleep: 1, unmeasured: 1, wip: 1, finished: 1 };
+  var STATE_WORDS = { held: 1, idle: 1, working: 1, silent: 1, "asked-to-stop": 1, asleep: 1, unmeasured: 1, wip: 1, finished: 1 };
   function badge(st) {
     if (!STATE_WORDS[st]) return "";
     var word = st === "wip" ? "over wip" : st === "finished" ? "unpushed" : st;
@@ -367,7 +367,7 @@
       state.glance.panels[id] = p;
       var head = '<p class="note">' + esc(p.state) + (p.measured_at ? " · measured " + esc(ago(p.measured_at)) : "") + " · road: " + esc(p.road) + "</p>";
       if (p.note) head += '<p class="note wrap">' + esc(p.note) + "</p>";
-      if (id === "fleet" || id === "workers") head += '<div class="legend">' + ["idle", "working", "silent", "asked-to-stop", "asleep"].map(badge).join("") +
+      if (id === "fleet" || id === "workers") head += '<div class="legend">' + ["held", "idle", "working", "silent", "asked-to-stop", "asleep"].map(badge).join("") +
         '<span>· a seat whose pane cannot be found is ' + badge("unmeasured") + "never guessed</span></div>";
       var rows = visibleRows(p);
       var body = rows.length ? '<ul class="rows">' + rows.map(function (r) { return rowHTML(r, id, (p.rows || []).indexOf(r)); }).join("") + "</ul>"
@@ -390,12 +390,12 @@
       { label: "Acknowledge (leave the queue as it is; hide it here)", key: "a", quick: "Ack", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
       { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: "a wake in the queue: " + r.meta } },
       { label: "Open the source (the wake line)", show: "The source: the wake queue (state/.wake-queue).\n\n" + r.text + "\n\n" + r.meta }]; },
-    seat: function (a) { return [
+    seat: function (a) { return (a.state === "silent" ? [{ label: "Why is its road down? (fleet status)", quick: "Road", kind: "seat.road", body: { machine: a.machine }, read: true }] : []).concat([
       a.pane ? { label: "Read its pane's last lines", quick: "Pane", kind: "seat.read", body: { machine: a.machine, pane: a.pane }, read: true }
              : { label: "Read its pane — no pane recorded for this arm", disabled: true },
       { label: "Send it a line (the arm wire)", input: "Your line to the arm holder on " + a.machine, kind: "seat.tell", body: { machine: a.machine } },
       { label: "Ask it to stop at a safe point", kind: "seat.stop", body: { machine: a.machine }, confirm: "Ask the arm holder on " + a.machine + " to stop at a safe point?" },
-      { label: "Mention it in the council", room: a.seat || a.machine }]; },
+      { label: "Mention it in the council", room: a.seat || a.machine }]); },
     errand: function (a) { var list = [
       { label: "Read its report", quick: "Report", kind: "errand.report", body: { id: a.id }, read: true },
       { label: "Steer it — one line into its pane", input: "One line to " + a.id, kind: "errand.steer", body: { id: a.id, machine: a.machine } }];

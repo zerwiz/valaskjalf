@@ -272,7 +272,11 @@ class SeatStates(Clean):
         self.assertEqual(c(None, True, finished=True)[0], "finished")
         self.assertEqual(c({"status": "idle"}, True, holder=True, heartbeat_age=900, silent_after=300)[0], "silent")
         self.assertEqual(c(None, True, holder=True, lease_held=False)[0], "asleep")
-        self.assertEqual(c(None, True, holder=True)[0], "unmeasured")                 # never guessed
+        st, why = c(None, True, holder=True, heartbeat_age=4)                         # the arm outside herdr
+        self.assertEqual(st, "held")
+        self.assertIn("heartbeat 4s", why)
+        self.assertEqual(c(None, False, holder=True)[0], "held")                      # no herdr at all: still held
+        self.assertEqual(c(None, True, holder=True, lease_held=None)[0], "unmeasured")  # never guessed
         self.assertEqual(c({"status": "working"}, False)[0], "unmeasured")
 
     def test_stop_words(self):
@@ -557,6 +561,7 @@ class Live(Clean):
             "card.move": {"id": cid, "seq": 1, "state": sid},
             "card.assign": {"id": cid, "seq": 1, "member": mid},
             "card.comment": {"id": cid, "seq": 1, "text": "a comment"},
+            "seat.road": {"machine": here},
             "seat.read": {"machine": here, "pane": "w1:p1"},
             "seat.tell": {"machine": here, "text": "a line"},
             "seat.stop": {"machine": here},

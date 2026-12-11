@@ -75,14 +75,16 @@ Every panel is in exactly one state, and each state is drawn differently.
 A failed read is never a zero. The panel's footer always names the road that answered: `local`, `local · cache`
 or `skip — <why>`.
 
-## The five seat states
+## The seat states
 
-Every arm holder and every errand is in one of five states. Each is measured, never guessed.
+Every arm holder and every errand is in one of these states. Each is measured, never guessed. The arm is what
+`rodd-arm.sh who` says it is on that seat, whether or not its holder runs in `herdr`.
 
 | State | Measured from |
 |---|---|
 | **idle** | the session's pane is open and not in a turn (`herdr` idle or done) |
 | **working** | the pane is in a turn |
+| **held** | the arm is held and beating, by a session with no `herdr` pane (arm holders only) |
 | **silent** | the arm's heartbeat is older than `VALASKJALF_SILENT_SECONDS` (300), or the seat did not answer over its road |
 | **asked-to-stop** | a stop was sent to its pane (`fleet/messages.jsonl`) or to the arm holder (the wake queue) in the last `VALASKJALF_STOP_HOURS` (6), and it is still working |
 | **asleep** | the errand is unfinished and its pane is closed, or no live session holds the arm |
@@ -110,13 +112,15 @@ does not answer keeps its last answer, marked silent with its age.
 | Workers | every seat's errands, through the collector; `state/*.status` here when no seat answers | done-but-not-pushed and over-the-WIP-limit rows are bronze |
 | Mail | `bin/mail/threads.sh --json` · `state/gna-mail-last-run.json` | Gná's lanes: needs you · waiting on them · answered · done (marked in the last 30 days); when the mailbox was last read |
 | Pull requests | `gh pr list --json` for each repo in `VALASKJALF_GITHUB_REPOS` | gates from the status rollup; green and approved is bronze (it waits for his merge) |
-| Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout | fetched at most every 15 min, never against local `main` |
+| Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout, for **every** seat's pin | fetched at most every 15 min; a seat whose pin cannot be counted reads *not checked* |
 | Crons | each seat's `nornir-cron-start.sh --status` and its `cron.log`, through the seat door | next run and exit codes are not written by the clock yet |
 | Refusals | the Runes: `gate-refused`, and notify lines that say *refused* | 24 h |
 | Doors | `bin/fleet/public-surfaces.py --json`, each door probed live | answering · listening but unrouted · configured but stale · absent; the address is never shown |
 | Services | the watchtower's `/doors/services` (Himinbjörg, on loopback) | every service and container on the tower's machine, judged there by unit, container or port: up · down · restarting · failed · off |
 | His board | Plane, `PLANE_API_BASE` + `PLANE_API_TOKEN` by reference, his place `VALASKJALF_BOARD_PLACE` | open cards, grouped by label |
-| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
+| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home, this tree's and `origin/main`'s | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`); with no `@name` it goes to this seat's helm |
+| Work | `bin/agents/claim.sh list --fleet` | the number is the claims held now; stale ones are listed after |
+| Vexa | `VEXA_URL`, on this server only | *owed* until a Vexa runs here; another server is never asked |
 
 ### The seam the collector plugs into
 
@@ -152,6 +156,8 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_KEEPER_MACHINE` | the host with role `heart` in the fleet registry | where *judge this PR* is asked |
 | `VALASKJALF_BOARD_PLACE` · `VALASKJALF_BOARD_ASSIGNEE` | (none) | his place on Plane as `<workspace>/<project>`; only cards assigned to this email or name, when set |
 | `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); only `PLANE_API_TOKEN` and `PLANE_API_BASE` are kept, in memory |
+| `VALASKJALF_REST_SECONDS` · `VALASKJALF_HERE_SECONDS` | `300` · `10` | the clock with no page open; how often a status change may re-read this seat |
+| `VEXA_URL` · `VEXA_ADMIN_KEY` | (none) | Vexa on this server (loopback only) and its key |
 | `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `0.5` · `15` | how often the records are checked; the stream's keep-alive |
 | `VALASKJALF_DOOR_<ID>` | (none) | a JSON door that serves panel `<id>` |
 | `VALASKJALF_HIMINBJORG_URL` | `http://127.0.0.1:3896` | the watchtower (Himinbjörg) whose doors serve Services and the tunnel rows in Doors |
