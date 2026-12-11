@@ -148,6 +148,39 @@ class Watcher(unittest.TestCase):
         self.assertIn('"VALASKJALF_WATCH_SECONDS", "2"', inspect.getsource(server.Hall._watch))
 
 
+class Room(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(os.environ)
+        self.dir = tempfile.mkdtemp(prefix="valaskjalf-room-")
+        os.environ["VALASKJALF_ROOM_DIR"] = self.dir
+        self.file = os.path.join(self.dir, "ada.jsonl")
+        self.say("morning")
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+
+    def say(self, text):
+        with open(self.file, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "from": "ada",
+                                 "text": text}) + "\n")
+
+    def test_the_room_is_read_again_only_when_a_line_lands(self):
+        import doors
+        calls = []
+        real = doors._read_room
+        doors._read_room = lambda *a: calls.append(1) or real(*a)
+        try:
+            first = doors.read_room()
+            self.assertIs(doors.read_room(), first)          # nothing moved: the same reading, no file opened
+            self.say("a second line")
+            again = doors.read_room()
+        finally:
+            doors._read_room = real
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([ln["text"] for ln in again["lines"]], ["morning", "a second line"])
+
+
 class Budget(unittest.TestCase):
     """Plan 408 D8: under 150 MB and 2 % of a core at rest. The full ten minutes: `python3 tests/budget.py`.
     Here a short run on an empty home, set by VALASKJALF_BUDGET_MINUTES (default 1)."""

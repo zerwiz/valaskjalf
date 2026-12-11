@@ -1000,12 +1000,56 @@ def room_upstream(path: str) -> dict:
         return {}                                    # not a clone, or no origin: this machine's files are the room
 
 
+_ROOM: dict = {"key": None, "out": None}
+_ROOM_LOCK = threading.Lock()
+
+
+def _room_key(path: str, limit: int) -> tuple:
+    """What the room's reading depends on: each speaker file, the fetched origin/main (its ref, by stat, so no git
+    runs to learn it has not moved), the quiet settings, and the minute (the quiet speakers fade by the clock)."""
+    marks = []
+    for f in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
+        try:
+            st = os.stat(f)
+            marks.append((f, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    refs = []
+    d = path
+    while d and d != os.path.dirname(d):
+        if os.path.isdir(os.path.join(d, ".git")):
+            for ref in (os.path.join(d, ".git", "refs", "remotes", "origin", "main"), os.path.join(d, ".git", "packed-refs")):
+                try:
+                    st = os.stat(ref)
+                    refs.append((st.st_mtime_ns, st.st_size))
+                except OSError:
+                    refs.append(None)
+            break
+        d = os.path.dirname(d)                       # not in a clone: there is no origin/main to follow
+    return (path, limit, tuple(marks), tuple(refs), int(time.time() // 60),
+            os.environ.get("VALASKJALF_ROOM_QUIET", ""), os.environ.get("VALASKJALF_ROOM_QUIET_HOURS", ""))
+
+
 def read_room(limit: int = 300) -> dict:
+    """The council's lines and asks. Read again only when a speaker file or origin/main moved, or the minute turned.
+    Measured with a page open (plan 408 D): every panel change re-read the room for the morning sentence, and that
+    was half of the hall's own CPU."""
     path = room_dir()
     if not path:
         raise DoorError("unconfigured", "VALASKJALF_ROOM_DIR or YMIR_HOME — where the room's files live")
     if not os.path.isdir(path):
         raise DoorError("down", "the room's directory ($YMIR_HOME/hodd/rooms/the-fleet) is absent")
+    key = _room_key(path, limit)
+    with _ROOM_LOCK:
+        if _ROOM["key"] == key:
+            return _ROOM["out"]
+    out = _read_room(path, limit)
+    with _ROOM_LOCK:
+        _ROOM.update(key=key, out=out)
+    return out
+
+
+def _read_room(path: str, limit: int) -> dict:
     lines = []
     local = {os.path.basename(f) for f in glob.glob(os.path.join(path, "*.jsonl"))}
     upstream = room_upstream(path)
