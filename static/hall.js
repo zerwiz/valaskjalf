@@ -26,7 +26,6 @@
     status: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     council: '<path d="M4 5h16v10H9l-5 4z"/>',
     alarms: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>',
-    board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
     mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
     crons: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     work: '<path d="M4 20l6-6M14 4l6 6-8 8-6-6z"/>',
@@ -39,9 +38,7 @@
     { id: "council", label: "Council", tip: "Council — the room (g r)", route: "room", key: "r" },
     { id: "alarms", label: "Alarms", tip: "Alarms — now, repeats, refusals (g a)", route: "section/alarms", key: "a",
       panels: ["now", "repeats", "refusals"],
-      intro: "What rang, what keeps ringing, and what the wards refused. Click a row to acknowledge it, silence it, or make it a card." },
-    { id: "board", label: "Board", tip: "Board — his cards (g b)", route: "section/board", panels: ["board"], key: "b",
-      intro: "His open cards, grouped by label. Click a card to tick it, move it, assign it or comment." },
+      intro: "What rang, what keeps ringing, and what the wards refused. Click a row to acknowledge it or silence it." },
     { id: "mail", label: "Mail", tip: "Mail — the lanes (g m)", route: "section/mail", panels: ["mail"], key: "m",
       intro: "Your inbox, in lanes. Done closes a thread (with one line how), Read marks it read, and new mail reopens either. Check the mailbox now, or let the clock read it four times a day." },
     { id: "crons", label: "Crons", tip: "Crons — every seat's clock (g c)", route: "section/crons", panels: ["crons"], key: "c",
@@ -238,7 +235,7 @@
        read 44 on 2026-11-25 and looked like 44 things owed); the line total stays in the room's own header. */
     setCount("council", g.council && g.council.open_asks ? g.council.open_asks : "", "bronze");
     function num(id, tone) { var p = P[id]; setCount(id === "now" ? "alarms" : id === "prs" ? "work" : id === "unwired" ? "doors" : id, p && (p.state === "live" || p.state === "cached") && p.number ? p.number : "", tone || ""); }
-    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons", "red"); num("board"); num("unwired", "bronze"); num("services", "bronze");
+    num("now", "bronze"); num("mail", "bronze"); num("prs"); num("crons", "red"); num("unwired", "bronze"); num("services", "bronze");
   }
   function setCount(sec, value, tone) {
     var el = document.querySelector('[data-count="' + sec + '"]'); if (!el) return;
@@ -384,11 +381,9 @@
       { label: "Acknowledge", key: "a", quick: "Ack", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
       { label: "Silence this key for 1 hour", key: "s", quick: "Mute 1 h", kind: "alarm.silence", body: { key: a.key, hours: 1, text: r.text }, hide: a.key },
       { label: "Silence this key for 1 day", kind: "alarm.silence", body: { key: a.key, hours: 24, text: r.text }, hide: a.key },
-      { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: r.meta } },
       { label: "Open the source (the Runes line)", show: "The source: the Runes ledger ($YMIR_HOME/hodd/memory/runes_audit.md), carved by " + (a.actor || "?") + ".\n\n" + r.text + "\n\n" + r.meta }]; },
     wake: function (a, r) { return [
       { label: "Acknowledge (leave the queue as it is; hide it here)", key: "a", quick: "Ack", kind: "alarm.ack", body: { key: a.key, text: r.text }, hide: a.key },
-      { label: "Make it a card on his board", kind: "card.make", body: { title: r.text.slice(0, 160), source: "a wake in the queue: " + r.meta } },
       { label: "Open the source (the wake line)", show: "The source: the wake queue (state/.wake-queue).\n\n" + r.text + "\n\n" + r.meta }]; },
     seat: function (a) { return [
       a.pane ? { label: "Read its pane's last lines", quick: "Pane", kind: "seat.read", body: { machine: a.machine, pane: a.pane }, read: true }
@@ -428,15 +423,7 @@
       list.push(a.unread ? { label: "Mark it read", key: "r", quick: "Read", kind: "mail.read", body: { thread: a.thread }, unread: false }
                          : { label: "Mark it unread", kind: "mail.unread", body: { thread: a.thread }, unread: true });
       return list.concat([
-      { label: "Make it a card on his board", kind: "card.make", body: { title: "Mail: " + a.subject, source: "mail thread " + a.thread } },
       { label: "Ask for a draft reply (waits for your approval; nothing is sent)", input: "What the reply should say (optional)", optional: true, kind: "mail.draft", body: { thread: a.thread, subject: a.subject } }]); },
-    card: function (a, r, p) {
-      var states = (p && p.states) || [], members = (p && p.members) || [];
-      return [
-        { label: "Tick it done", key: "x", quick: "Tick", kind: "card.tick", body: { id: a.id, seq: a.seq, state: a.state } },
-        { label: "Move it to…", select: states.map(function (s) { return [s.id, s.name]; }), field: "state", kind: "card.move", body: { id: a.id, seq: a.seq } },
-        { label: "Assign it to…", select: members.map(function (m) { return [m.id, m.name]; }), field: "member", kind: "card.assign", body: { id: a.id, seq: a.seq } },
-        { label: "Comment", input: "Your comment on the card", kind: "card.comment", body: { id: a.id, seq: a.seq } }]; },
     door: function (a) { return [{ label: "Probe every door now", key: "p", quick: "Probe", kind: "door.probe", body: { id: a.id } }]; },
     drift: function (a) { return [
       { label: "Ask " + a.machine + " to update its pin (build and flip a release from main)", kind: "seat.tell",
@@ -464,7 +451,7 @@
   }
   function titleOf(a) {
     return { alarm: "An alarm", wake: "A wake", seat: "Seat · " + (a.seat || a.machine), errand: "Errand · " + a.id, cron: "Clock · " + a.machine + (a.job ? " · " + a.job : ""),
-      pr: "#" + a.number + " · " + a.repo, mail: "A mail thread", card: "Card · " + (a.seq || ""), door: "Door · " + a.id,
+      pr: "#" + a.number + " · " + a.repo, mail: "A mail thread", door: "Door · " + a.id,
       drift: "Drift · " + a.machine }[a.type] || "Actions";
   }
   function choose(n) {
@@ -486,7 +473,7 @@
       return;
     }
     if (x.select) {
-      if (!x.select.length) { form.innerHTML = '<p class="reason">the board gave no choices for this</p>'; return; }
+      if (!x.select.length) { form.innerHTML = '<p class="reason">the door gave no choices for this</p>'; return; }
       form.innerHTML = '<select id="act-sel">' + x.select.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + "</option>"; }).join("") +
         '</select><div class="form-row"><button type="button" class="send" id="act-send">' + esc(x.label.replace("…", "")) + "</button></div>";
       $("act-sel").focus();
@@ -793,8 +780,8 @@
   function helpSheet() {
     openSheet("The keys", '<ul class="keys">' + [["j / k", "next / previous row"], ["Enter", "open the row's actions"], ["1–9", "choose an action in the sheet"],
       ["Ctrl K", "find anything — a row, a section, a command"], ["f", "filter the rows of this section"], ["d", "done: close the mail thread in focus"], ["r", "read: mark the mail thread in focus read"],
-      ["a", "acknowledge the alarm in focus"], ["s", "silence it for an hour"], ["m", "merge the PR in focus (asks first)"], ["x", "tick the card in focus"], ["u", "undo the last act, while its toast shows"],
-      ["g g · g r · g a · g b · g m · g c · g w · g d", "glance · room · alarms · board · mail · crons · work · doors"], ["/", "speak in the council"], ["Ctrl B", "narrow the rail"], ["Esc", "close"]]
+      ["a", "acknowledge the alarm in focus"], ["s", "silence it for an hour"], ["m", "merge the PR in focus (asks first)"], ["u", "undo the last act, while its toast shows"],
+      ["g g · g r · g a · g m · g c · g w · g d", "glance · room · alarms · mail · crons · work · doors"], ["/", "speak in the council"], ["Ctrl B", "narrow the rail"], ["Esc", "close"]]
       .map(function (k) { return "<li><kbd>" + esc(k[0]) + "</kbd> " + esc(k[1]) + "</li>"; }).join("") + "</ul>");
   }
 

@@ -109,11 +109,6 @@ def main(out: str) -> int:
                   "rows": [{"text": "host-a — the clock is running", "meta": "8 jobs · last ran backup.sh 2 h ago", "tone": "", "act": {"type": "cron", "machine": "host-a"}},
                            {"text": "  backup.sh", "meta": "host-a · ran 2 h ago · said failed", "tone": "red", "act": {"type": "cron", "machine": "host-a", "job": "backup.sh"}},
                            {"text": "host-b — the clock is running", "meta": "4 jobs · last ran mail-scan.sh 10 min ago", "tone": "", "act": {"type": "cron", "machine": "host-b"}}]},
-        "board": {"number": 3, "unit": "open cards in Example · the day",
-                  "rows": [{"text": "DAY-7 Call the accountant", "meta": "admin · Todo · due 2026-01-02", "tone": "bronze",
-                            "act": {"type": "card", "id": "00000000-0000-0000-0000-000000000007", "seq": 7}},
-                           {"text": "DAY-9 Read the release notes", "meta": "ymir · In Progress", "tone": "",
-                            "act": {"type": "card", "id": "00000000-0000-0000-0000-000000000009", "seq": 9}}]},
     }
     # a stand-in runtime: the Runes door writes into the fixture's own ledger, and the arm wire only says it was handed
     runtime = os.path.join(out, "runtime")

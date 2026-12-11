@@ -104,10 +104,10 @@ class States(Clean):
         self.assertIn("YMIR_HOME", board.view("now")["reason"])
 
     def test_cache_survives_restart(self):
-        os.environ["VALASKJALF_DOOR_BOARD"] = self.door("board", json.dumps({"rows": [{"text": "x"}]}))
+        os.environ["VALASKJALF_DOOR_PRS"] = self.door("prs", json.dumps({"rows": [{"text": "x"}]}))
         cache = os.path.join(self.tmp, "cache")
-        doors.Board(cache).refresh("board")
-        v = doors.Board(cache).view("board")       # a new hall, no reading yet
+        doors.Board(cache).refresh("prs")
+        v = doors.Board(cache).view("prs")         # a new hall, no reading yet
         self.assertEqual(v["state"], "cached")
         self.assertEqual(v["number"], 1)
 
@@ -504,28 +504,12 @@ class Live(Clean):
         """Table-driven over every kind in acts.ACTS: each act that hands, changes or merges something writes exactly
         one Rune and answers 200; each read writes none. A kind added to ACTS without a row here fails this test."""
         import acts
-        here, cid, sid, mid = acts.here(), "c0ffee00-0001", "5a7e0000-0001", "be0be000-0001"
+        here = acts.here()
         for shelf, name in (("eindri-reports", "e1.md"), ("eindri-questions", "e1.md")):
             os.makedirs(os.path.join(self.home, "state", shelf), exist_ok=True)
             with open(os.path.join(self.home, "state", shelf, name), "w") as fh:
                 fh.write("a line\n")
         os.environ.update(VALASKJALF_MERGE_LOGIN="ada", VALASKJALF_KEEPER_MACHINE=here)
-
-        class Plane:
-            def place(self):
-                return {"identifier": "GIM", "name": "his place"}
-
-            def path(self, pl, card=None):
-                return "/cards/" + (card + "/" if card else "")
-
-            def call(self, method, path, body=None):
-                return {"sequence_id": 9}
-
-            def states(self, pl):
-                return [{"id": sid, "group": "completed", "name": "Done"}]
-
-            def members(self, pl):
-                return [{"id": mid, "name": "Bo"}]
 
         def run(argv, timeout=60, stdin=None):
             if argv[:3] == ["gh", "api", "user"]:
@@ -534,14 +518,13 @@ class Live(Clean):
                 return json.dumps({"result": {"text": "a pane line"}})
             return ""
         carved = []
-        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "_plane", "machines", "_pr_now")}
+        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "machines", "_pr_now")}
         saved_col = doors.COLLECTOR.result if hasattr(doors.COLLECTOR, "result") else None
         self.addCleanup(lambda: ([setattr(acts, k, v) for k, v in saved.items()],
                                  setattr(doors.COLLECTOR, "result", saved_col)))
         acts.rune = lambda kind, msg: carved.append((kind, msg)) or True
         acts.run = run
         acts.door = lambda *parts: "bin/" + "/".join(parts)
-        acts._plane = lambda: (Plane(), Plane().place())
         acts.machines = lambda: {here}
         acts._pr_now = lambda repo, n: {"state": "OPEN", "headRefOid": "a" * 40, "title": "t", "isDraft": False,
                                         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
@@ -552,11 +535,6 @@ class Live(Clean):
             "alarm.ack": {"key": "abcdefabcdef", "text": "x"},
             "alarm.silence": {"key": "abcdefabcdef", "hours": "24"},
             "alarm.unack": {"key": "abcdefabcdef"},
-            "card.make": {"title": "a card", "source": "an alarm"},
-            "card.tick": {"id": cid, "seq": 1, "state": sid},
-            "card.move": {"id": cid, "seq": 1, "state": sid},
-            "card.assign": {"id": cid, "seq": 1, "member": mid},
-            "card.comment": {"id": cid, "seq": 1, "text": "a comment"},
             "seat.read": {"machine": here, "pane": "w1:p1"},
             "seat.tell": {"machine": here, "text": "a line"},
             "seat.stop": {"machine": here},
@@ -593,6 +571,20 @@ class Live(Clean):
                     self.assertEqual(len(carved), 1, f"{kind} writes exactly one Rune ({carved})")
         self.assertEqual(acts.act("alarm.ack", {"key": "../../etc"}, lambda *a: None)[0], 400, "a key not in its shape")
         self.assertEqual(acts.act("rm.rf", {}, lambda *a: None)[0], 404, "no action that is not in the table")
+
+    def test_the_board_left(self):
+        """Gimlé plan 359: the Board panel and the card acts left with Plane; every other panel and act stays."""
+        import acts
+        self.assertNotIn("board", doors.PANELS)
+        self.assertEqual([k for k in acts.ACTS if k.startswith("card.")], [])
+        self.assertNotIn("card", doors.ACT_TYPES)
+        for pid in ("fleet", "now", "workers", "mail", "prs", "drift", "repeats", "refusals", "unwired", "services",
+                    "crons"):
+            self.assertIn(pid, doors.PANELS)
+        with open(os.path.join(os.path.dirname(HERE), "static", "hall.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        self.assertNotIn("card.make", js)
+        self.assertNotIn('id: "board"', js)
 
     def test_mail_marks_go_through_handle_sh_and_undo(self):
         """Done, Read and their undo are marks through Ymir's bin/mail/handle.sh with fixed arguments; Done takes its

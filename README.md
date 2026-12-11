@@ -13,11 +13,11 @@ has, and every act leaves a Rune. A panel whose door does not answer says so ins
 
 | Depth | What it is | Where |
 |---|---|---|
-| **The rail** | 240 px of sections: Status · Council · Alarms · Board · Mail · Crons · Work · Doors. It narrows to icons with tooltips (the button at its foot, or `Ctrl+B`), and the choice is remembered on this device. | left edge |
+| **The rail** | 240 px of sections: Status · Council · Alarms · Mail · Crons · Work · Doors. It narrows to icons with tooltips (the button at its foot, or `Ctrl+B`), and the choice is remembered on this device. | left edge |
 | **The glance** | The default view. The morning sentence first, on its own card: the greeting on one line, then each clause on its own line, each a link to the panel it was counted from. Then six panels: fleet, now, workers, mail, pull requests and drift. Each has a title, one number, four rows, a live age, and an *and the rest* link that opens a side sheet. | `#glance` |
 | **The room** | The council, full width. The message list carries an attribution line (machine · harness · when). Mention chips mark who a line wakes. *Ask the council* shows the answers side by side, with disagreements marked, never merged. | `#room` |
 
-The other rail sections open the panels that belong to them, full size: Alarms (now · repeats · refusals), Board,
+The other rail sections open the panels that belong to them, full size: Alarms (now · repeats · refusals),
 Mail, Crons, Work (pull requests · workers · drift) and Doors.
 
 ## Live
@@ -34,11 +34,10 @@ A click or Enter on a row opens its actions. Each goes to `POST api/act`, throug
 fixed arguments, and each one that hands, changes or merges something writes one Rune (`hall.<kind>`). A toast names
 what was sent and where, with an undo where the door has one. The full table is in `AUDIT.md`.
 
-- **Alarm:** acknowledge · silence 1 h / 1 day · make it a card · open the source. **Seat:** read its pane · send it a
+- **Alarm:** acknowledge · silence 1 h / 1 day · open the source. **Seat:** read its pane · send it a
   line · ask it to stop at a safe point. **Errand:** read report · answer its question · steer · close.
-  **Cron:** log tail · run it now. **Mail:** done (one line how, or a preset) · read · undo · open · make it a card ·
-  ask for a draft reply. **Card:** tick · move ·
-  assign · comment. **Door:** probe now. **Council:** reply · mention · ask the council.
+  **Cron:** log tail · run it now. **Mail:** done (one line how, or a preset) · read · undo · open ·
+  ask for a draft reply. **Door:** probe now. **Council:** reply · mention · ask the council.
 - **PR: merge.** A click by him is his seal. The merge runs `gh pr merge --match-head-commit <the sha he saw>` under
   **his** login only (`VALASKJALF_MERGE_LOGIN`); any other login is refused, and the button says whose it found. Only
   a PR with gates **measured** green and an approved review merges on one click. A red, pending or unmeasured gate
@@ -115,7 +114,6 @@ does not answer keeps its last answer, marked silent with its age.
 | Refusals | the Runes: `gate-refused`, and notify lines that say *refused* | 24 h |
 | Doors | `bin/fleet/public-surfaces.py --json`, each door probed live | answering · listening but unrouted · configured but stale · absent; the address is never shown |
 | Services | the watchtower's `/doors/services` (Himinbjörg, on loopback) | every service and container on the tower's machine, judged there by unit, container or port: up · down · restarting · failed · off |
-| His board | Plane, `PLANE_API_BASE` + `PLANE_API_TOKEN` by reference, his place `VALASKJALF_BOARD_PLACE` | open cards, grouped by label |
 | The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
 
 ### The seam the collector plugs into
@@ -150,8 +148,7 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_GITHUB_REPOS` | (none) | `owner/name,…` whose open PRs the hall shows |
 | `VALASKJALF_MERGE_LOGIN` | (none) | his GitHub login; with it unset, or `gh` signed in as anyone else, nothing merges |
 | `VALASKJALF_KEEPER_MACHINE` | the host with role `heart` in the fleet registry | where *judge this PR* is asked |
-| `VALASKJALF_BOARD_PLACE` · `VALASKJALF_BOARD_ASSIGNEE` | (none) | his place on Plane as `<workspace>/<project>`; only cards assigned to this email or name, when set |
-| `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); only `PLANE_API_TOKEN` and `PLANE_API_BASE` are kept, in memory |
+| `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); no key is kept since the board left (Gimlé plan 359), so nothing reads it now |
 | `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `0.5` · `15` | how often the records are checked; the stream's keep-alive |
 | `VALASKJALF_DOOR_<ID>` | (none) | a JSON door that serves panel `<id>` |
 | `VALASKJALF_HIMINBJORG_URL` | `http://127.0.0.1:3896` | the watchtower (Himinbjörg) whose doors serve Services and the tunnel rows in Doors |
@@ -209,3 +206,10 @@ cleaner as a declared JSON door (`doors.clean_door`), so no address reaches the 
 
 Prove it: `python3 apps/valaskjalf/tests/test_tower.py` (5 tests, against a fake tower on a free loopback port).
 
+## CHANGE LOG
+
+- 2026-12-11 — the board (Plane) left Gimlé (plan 359, at the operator's word): the Board panel, its rail section
+  (`g b`), the card acts (make it a card · tick · move · assign · comment) and the board's two secret keys are gone.
+  Every other panel and act is unchanged. Was: "Status · Council · Alarms · Board · Mail · Crons · Work · Doors", and
+  a *His board* row read from Plane with `VALASKJALF_BOARD_PLACE`. Fix note:
+  `docs/fixes/board/2026-12-11-plane-leaves-gimle.md`.

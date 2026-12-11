@@ -75,8 +75,8 @@ const railWidth = (p) => p.evaluate(() => Math.round(document.getElementById("ra
 
 // --live: the wired hall at phone (390) and desk (1440) — the morning sentence first, every row clickable, the action
 // sheet, the merge confirm (shown, NEVER clicked through), a toast, the room's composer, and a short clip at desk size.
-// It fires no act that changes anything: the only act it sends is one the hall must refuse (a card on a board the
-// machine cannot reach), so the toast is drawn without touching a real record. Run it against a hall on loopback.
+// It fires no act that changes anything (the refused card act it once sent left with the board, Gimlé plan 359).
+// Run it against a hall on loopback.
 if (process.argv.includes("--live")) {
   for (const [w, h, touch, tag] of [[1440, 900, false, "desk-1440"], [390, 844, true, "phone-390"]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: touch ? 2 : 1,
@@ -105,9 +105,7 @@ if (process.argv.includes("--live")) {
     // an alarm row → its actions
     await p.click("#panel-now li.can >> nth=0"); await p.waitForSelector("#sheet:not([hidden]) .acts"); await p.waitForTimeout(300);
     await shot(p, `${tag}-after-alarm-actions`);
-    // a refused act draws the toast, and changes nothing: a card on a board this machine cannot reach
-    await p.click('#sheet button.act:has-text("Make it a card")'); await p.waitForSelector(".toast.show"); await p.waitForTimeout(1500);
-    await shot(p, `${tag}-after-toast`);
+    await p.keyboard.press("Escape");
     // a PR → the merge confirm, which shows the gates and whose hand it is; it is NOT clicked
     if (await p.locator("#panel-prs li.can").count()) {
       await p.click("#panel-prs li.can >> nth=0"); await p.waitForSelector("#sheet:not([hidden]) .acts");
