@@ -81,7 +81,7 @@ def main(out: str) -> int:
                              errand("release-notes", "host-a", "working", "needs-decision: which version?", "bronze", True),
                              errand("mail-lanes", "host-b", "working", "the session is in a turn")]},
         "mail": {"number": 2, "unit": "need you · 5 waiting on them · 3 answered",
-                 "rows": [{"text": "Ada Lovelace — The engine's next run", "meta": "needs you · 2 msg · last 1 d ago · unread",
+                 "rows": [{"text": "Ada Byron — The engine's next run", "meta": "needs you · 2 msg · last 1 d ago · unread",
                            "tone": "bronze", "act": {"type": "mail", "thread": "fixture0001", "lane": "needs-you", "subject": "The engine's next run"}},
                           {"text": "Bo Example — Invoice for November", "meta": "needs you · 1 msg · last 3 d ago",
                            "tone": "bronze", "act": {"type": "mail", "thread": "fixture0002", "lane": "needs-you", "subject": "Invoice for November"}},

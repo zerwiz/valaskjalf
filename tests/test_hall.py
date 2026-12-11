@@ -121,8 +121,8 @@ class States(Clean):
 
 class Readers(Clean):
     def test_redaction(self):
-        text = doors.redact("ssh: connect to host seat.example.tailnet.net port 22 from 198.51.100.23 at /" "home/someone/x and h:8080")
-        for leak in ("seat.example", "198.51.100.23", "port 22", "/" "home/someone", ":8080"):
+        text = doors.redact("ssh: connect to host seat.example.tailnet.net port 22 from 192.0.2.3 at /" "home/someone/x and h:8080")
+        for leak in ("seat.example", "192.0.2.3", "port 22", "/" "home/someone", ":8080"):
             self.assertNotIn(leak, text)
 
     def test_wake_queue_three_shapes(self):
@@ -348,7 +348,7 @@ class SeatStates(Clean):
 
     def test_clock_is_not_an_address(self):
         self.assertEqual(doors.redact("done at 13:51 CET"), "done at 13:51 CET")
-        self.assertNotIn("8080", doors.redact("host-a:8080 and 192.0.2.11:22"))
+        self.assertNotIn("8080", doors.redact("host-a:8080 and 192.0.2.1:22"))
 
 
 class Live(Clean):
@@ -362,7 +362,7 @@ class Live(Clean):
         with open(self.runes, "w") as fh:
             fh.write("# runes\n")
             fh.write(json.dumps({"timestamp": now, "actor": "garmr", "event": "notify",
-                                 "message": "[garmr/HIGH] a listener on 192.0.2.19:8080 at /" "home/someone/x"}) + "\n")
+                                 "message": "[garmr/HIGH] a listener on 192.0.2.9:8080 at /" "home/someone/x"}) + "\n")
         os.environ["VALASKJALF_OPERATOR"] = "ada"
 
     def serve(self, start=True):
@@ -411,7 +411,7 @@ class Live(Clean):
             time.sleep(0.05)
         self.assertIsNotNone(hit, "the Now panel was pushed within 2 s of the wake queue's write")
         body = "".join(got)
-        for leak in ("192.0.2.19", ":8080", "/" "home/someone"):
+        for leak in ("192.0.2.9", ":8080", "/" "home/someone"):
             self.assertNotIn(leak, body, "redaction holds on the stream")
         c.close()
 
@@ -436,7 +436,7 @@ class Live(Clean):
         now = wires.read_now()
         self.assertEqual(now["number"], 1)
         key = now["rows"][0]["act"]["key"]
-        for leak in ("192.0.2.19", ":8080", "/" "home/someone"):
+        for leak in ("192.0.2.9", ":8080", "/" "home/someone"):
             self.assertNotIn(leak, json.dumps(now))
         with open(self.runes, "a") as fh:
             fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "actor": "valaskjalf",
@@ -836,7 +836,7 @@ class Live(Clean):
 
     def test_json_door_carries_actions_redacted(self):
         os.environ["VALASKJALF_DOOR_MAIL"] = self.door("mail-act", json.dumps({"rows": [
-            {"text": "from a@b.example.org", "act": {"type": "mail", "thread": "t1", "subject": "on 198.51.100.11"}},
+            {"text": "from a@b.example.org", "act": {"type": "mail", "thread": "t1", "subject": "on 192.0.2.1"}},
             {"text": "x", "act": {"type": "shell", "cmd": "rm"}}]}))
         r = doors.read_panel("mail")
         self.assertEqual(r["rows"][0]["act"]["subject"], "on ‹address›")

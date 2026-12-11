@@ -275,7 +275,7 @@ def read_vexa() -> dict:
 
 
 def _who(name: str) -> str:
-    """The other party, readable: a bare address becomes its local part ("ada.lovelace@…" → "Ada Lovelace"),
+    """The other party, readable: a bare address becomes its local part ("ada.byron@…" → "Ada Byron"),
     because the hall redacts every address and "‹mail›" names nobody."""
     name = str(name or "").strip()
     m = re.match(r"^([^@\s]+)@[^@\s]+$", name)
