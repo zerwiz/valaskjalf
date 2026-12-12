@@ -7,7 +7,6 @@ does not exist yet, the reader says so by name (`unconfigured`) instead of drawi
   now · repeats · refusals   the notify Runes (plan 333's events store is not written yet), the wake queue, and the
                              hall's own acknowledgements and silences, which are Runes too
   mail                       Gná's lanes: `bin/mail/threads.sh --json` in the Ymir runtime
-  board                      his place on Plane, read with PLANE_API_BASE + PLANE_API_TOKEN (by reference)
   prs                        open pull requests and their gates: `gh pr list --json` per repo in VALASKJALF_GITHUB_REPOS
   doors                      the services register (`bin/fleet/public-surfaces.py --json`) and a live probe of each
   crons                      every seat's clock, through the collector (seatdoor.py reads it on the seat)
@@ -38,7 +37,7 @@ LOUD = {"HIGH", "CRITICAL"}
 
 # ── secrets, read by reference ───────────────────────────────────────────────────────────────────────
 _SECRETS: dict = {"at": 0.0, "keys": {}}
-ALLOWED_SECRETS = ("PLANE_API_TOKEN", "PLANE_API_BASE")
+ALLOWED_SECRETS: tuple = ()   # the board's two keys left with the board (Gimlé plan 359, 2026-12-11)
 
 
 def secret(name: str) -> str:
@@ -498,121 +497,6 @@ def read_mail() -> dict:
                  "note": f"Gná's lanes from bin/mail/threads.sh; {(doc.get('totals') or {}).get('unread_threads', 0)} "
                          "threads unread; Done and Read are marks through bin/mail/handle.sh; a reply is drafted by "
                          "the arm holder and waits for approval"}, **_pulled())
-
-
-# ── the board: Plane, read by reference ──────────────────────────────────────────────────────────────
-class Plane:
-    """A small Plane reader and writer (the same REST road desk/plane_reader.py and the Gimlé MCP take)."""
-
-    def __init__(self):
-        self.cache: dict = {}
-
-    def missing(self) -> str:
-        if not secret("PLANE_API_BASE"):
-            return "PLANE_API_BASE — the board's address, read by reference (the vault, through VALASKJALF_SECRETS_DOOR)"
-        if not secret("PLANE_API_TOKEN"):
-            return "PLANE_API_TOKEN — the board's key, read by reference (the vault, through VALASKJALF_SECRETS_DOOR)"
-        if not os.environ.get("VALASKJALF_BOARD_PLACE", "").strip():
-            return "VALASKJALF_BOARD_PLACE — his place on the board, as <workspace>/<project>"
-        return ""
-
-    def call(self, method: str, path: str, body: dict | None = None):
-        base = secret("PLANE_API_BASE").rstrip("/")
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(base + path, data=data, method=method,
-                                     headers={"X-Api-Key": secret("PLANE_API_TOKEN"),
-                                              "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                raw = resp.read().decode()
-                return json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as exc:
-            hint = " — PLANE_API_BASE may not name the Plane API from this machine" if exc.code == 404 else \
-                " — the key was refused" if exc.code in (401, 403) else ""
-            raise DoorError("down", f"the board answered HTTP {exc.code}{hint}") from None
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise DoorError("down", f"the board did not answer ({exc.__class__.__name__})") from None
-
-    @staticmethod
-    def rows_of(payload):
-        return payload if isinstance(payload, list) else (payload or {}).get("results", [])
-
-    def cached(self, key, fn, ttl=300):
-        hit = self.cache.get(key)
-        if hit and time.time() - hit[0] < ttl:
-            return hit[1]
-        value = fn()
-        self.cache[key] = (time.time(), value)
-        return value
-
-    def place(self) -> dict:
-        gap = self.missing()
-        if gap:
-            raise DoorError("unconfigured", gap)
-        ws, _, name = os.environ["VALASKJALF_BOARD_PLACE"].strip().partition("/")
-        projects = self.cached(("projects", ws), lambda: self.rows_of(
-            self.call("GET", f"/api/v1/workspaces/{ws}/projects/?per_page=100")))
-        for p in projects:
-            if name.lower() in (str(p.get("name", "")).lower(), str(p.get("identifier", "")).lower()):
-                return {"ws": ws, "id": p["id"], "identifier": p.get("identifier", ""), "name": p.get("name", "")}
-        raise DoorError("down", "his place (VALASKJALF_BOARD_PLACE) is not among the workspace's projects")
-
-    def states(self, pl):
-        return self.cached(("states", pl["id"]), lambda: self.rows_of(
-            self.call("GET", f"/api/v1/workspaces/{pl['ws']}/projects/{pl['id']}/states/")))
-
-    def labels(self, pl):
-        return self.cached(("labels", pl["id"]), lambda: self.rows_of(
-            self.call("GET", f"/api/v1/workspaces/{pl['ws']}/projects/{pl['id']}/labels/")))
-
-    def members(self, pl):
-        def read():
-            out = []
-            for m in self.rows_of(self.call("GET", f"/api/v1/workspaces/{pl['ws']}/members/")):
-                m = m.get("member", m) if isinstance(m, dict) else {}
-                if m.get("id"):
-                    out.append({"id": m["id"], "name": m.get("display_name") or m.get("first_name") or "",
-                                "email": str(m.get("email", "")).lower()})
-            return out
-        return self.cached(("members", pl["ws"]), read)
-
-    def issues(self, pl):
-        return self.rows_of(self.call("GET", f"/api/v1/workspaces/{pl['ws']}/projects/{pl['id']}/issues/?per_page=100"))
-
-    def path(self, pl, issue_id="") -> str:
-        return f"/api/v1/workspaces/{pl['ws']}/projects/{pl['id']}/issues/" + (f"{issue_id}/" if issue_id else "")
-
-
-PLANE = Plane()
-
-
-def read_board() -> dict:
-    pl = PLANE.place()
-    states = {s["id"]: s for s in PLANE.states(pl)}
-    labels = {l["id"]: l.get("name", "") for l in PLANE.labels(pl)}
-    who = os.environ.get("VALASKJALF_BOARD_ASSIGNEE", "").strip().lower()
-    mine = {m["id"] for m in PLANE.members(pl) if who and who in (m["email"], m["name"].lower())}
-    rows = []
-    for i in PLANE.issues(pl):
-        st = states.get(i.get("state")) or {}
-        if st.get("group") in ("completed", "cancelled"):
-            continue
-        if who and not (set(i.get("assignees") or []) & mine):
-            continue
-        tags = [labels.get(x, "") for x in i.get("labels") or [] if labels.get(x)]
-        rows.append({"text": f"{pl['identifier']}-{i.get('sequence_id')} {redact(i.get('name', ''))[:140]}",
-                     "meta": " · ".join(filter(None, [", ".join(tags) or "no label", st.get("name", ""),
-                                                      f"due {i['target_date']}" if i.get("target_date") else ""])),
-                     "tone": "bronze" if i.get("priority") in ("urgent", "high") else "",
-                     "label": tags[0] if tags else "~",
-                     "act": {"type": "card", "id": i.get("id"), "seq": i.get("sequence_id"),
-                             "state": i.get("state"), "title": redact(i.get("name", ""))[:120]}})
-    rows.sort(key=lambda r: (r["label"].lower(), r["text"]))
-    return {"number": len(rows), "unit": "open cards" + (" assigned to him" if who else "") + f" in {pl['name']}",
-            "rows": rows, "states": [{"id": s["id"], "name": s.get("name", ""), "group": s.get("group", "")}
-                                     for s in states.values()],
-            "members": [{"id": m["id"], "name": m["name"]} for m in PLANE.members(pl)],
-            "note": "his place on Plane, grouped by label; read with the board's key by reference"}
 
 
 # ── work: pull requests and their gates ─────────────────────────────────────────────────────────────

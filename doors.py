@@ -149,7 +149,7 @@ def run_door(argv: list[str], timeout: float, cwd: str | None = None) -> str:
     return proc.stdout
 
 
-ACT_TYPES = {"alarm", "wake", "seat", "errand", "cron", "pr", "mail", "card", "door", "drift", "panel"}
+ACT_TYPES = {"alarm", "wake", "seat", "errand", "cron", "pr", "mail", "door", "drift", "panel"}
 
 
 def clean_door(doc, source: str) -> dict:
@@ -759,7 +759,6 @@ PANELS: dict[str, dict] = {
     "services": {"title": "Services", "every": 60, "depth": "section", "sources": [], "read": _wired("read_services")},
     "crons":    {"title": "Crons", "every": 120, "depth": "section", "sources": ["seats"],
                  "read": _local_crons_fallback},
-    "board":    {"title": "His board", "every": 120, "depth": "section", "sources": [], "read": _wired("read_board")},
 }
 
 
