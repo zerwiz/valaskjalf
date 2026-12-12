@@ -1,0 +1,20 @@
+# valaskjalf.service — the fleet's command hall, a user unit on the host that serves the gate.
+# Copy to ~/.config/systemd/user/valaskjalf.service, fill the environment file, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now valaskjalf
+# The values live in the operator's own environment file, never in this repository.
+[Unit]
+Description=Valaskjalf - the fleet's command hall (loopback, behind the gate)
+After=network-online.target
+
+[Service]
+Type=simple
+# glibc keeps up to 8 memory pools per core for a threaded program; two are enough for a hall this size
+Environment=MALLOC_ARENA_MAX=2
+EnvironmentFile=%h/.config/valaskjalf/valaskjalf.env
+ExecStart=/usr/bin/python3 %h/gimle/apps/valaskjalf/server.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
