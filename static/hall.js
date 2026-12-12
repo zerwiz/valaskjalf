@@ -301,13 +301,13 @@
   }
   function mailRowHTML(r, i) {
     var a = r.act, who = a.who || r.text.split(" — ")[0], subj = a.subject || r.text;
-    var age = a["age"] == null ? "?" : a["age"] === 0 ? "today" : a["age"] + " d";
+    var days = a.age_days; var age = days == null ? "?" : days === 0 ? "today" : days + " d";
     var sub = a.lane === "done" ? "done · " + (a.how || "handled") : (a.messages || 0) + " msg" + (a.handled ? " · handled" : "") + (a.lane !== state.mailLane ? " · " + a.lane.replace(/-/g, " ") : "");
     return '<li class="can mrow' + (a.unread ? " unread" : "") + (r.tone ? " " + esc(r.tone) : "") + '" tabindex="0" role="button" data-p="mail" data-i="' + i + '" aria-haspopup="dialog">' +
       '<span class="udot" aria-label="' + (a.unread ? "unread" : "read") + '"></span>' +
       '<span class="who" title="' + esc(who) + '">' + esc(who) + "</span>" +
       '<span class="subj" title="' + esc(subj) + '">' + esc(subj) + '<span class="sub">' + esc(sub) + "</span></span>" +
-      '<span class="age">' + esc(age) + "</span>" + quickHTML(r, "mail", i) + "</li>";
+      '<span class="sent">' + esc(age) + "</span>" + quickHTML(r, "mail", i) + "</li>";
   }
   function pullMail() {
     state.pulling = true; var f = $("mail-fresh"); if (f) f.textContent = "checking the mailbox…";

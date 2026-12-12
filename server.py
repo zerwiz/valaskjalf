@@ -75,7 +75,7 @@ def operator_name() -> str:
 
 
 def state_dir() -> str:
-    return os.environ.get("VALASKJALF_STATE", "").strip() or os.path.expanduser("~/.local/state/valaskjalf")
+    return os.environ.get("VALASKJALF_STATE", "").strip() or os.path.join(os.path.expanduser("~"), ".local", "state", "valaskjalf")
 
 
 class Hub:

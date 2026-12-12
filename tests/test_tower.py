@@ -1,6 +1,6 @@
 """test_tower.py — the hall reads the watchtower's doors, and says so plainly when the tower cannot answer.
 
-    python3 apps/valaskjalf/tests/test_tower.py
+    python3 tests/test_tower.py
 
   1 · the Services panel shows the tower's rows, redacted like every door's (no host name or address reaches it)
   2 · a tower that answers 503 is DOWN with its own reason; a tower that is absent is DOWN naming the install command

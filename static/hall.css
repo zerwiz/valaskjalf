@@ -404,12 +404,12 @@ kbd{font-family:var(--f-mono);font-size:10px;border:1px solid var(--line-2);bord
 .inbox li.unread .who{color:var(--bone);font-weight:500}
 .inbox .subj{min-width:0;font-size:14.5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .inbox .subj .sub{display:block;font-family:var(--f-mono);font-size:10.5px;color:var(--bone-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.inbox [class~="age"]{font-family:var(--f-mono);font-size:11px;color:var(--bone-faint);text-align:right}
+.inbox .sent{font-family:var(--f-mono);font-size:11px;color:var(--bone-faint);text-align:right}
 .inbox li .quick{right:10px}
 /* touch, or a narrow window: who · age on the first line, the subject under it, the buttons under that */
 @media (hover:none),(max-width:767px){
   .inbox li.mrow{grid-template-columns:10px minmax(0,1fr) auto;row-gap:2px;padding:10px 10px}
-  .inbox .udot{grid-column:1;grid-row:1}.inbox .who{grid-column:2;grid-row:1}.inbox [class~="age"]{grid-column:3;grid-row:1}
+  .inbox .udot{grid-column:1;grid-row:1}.inbox .who{grid-column:2;grid-row:1}.inbox .sent{grid-column:3;grid-row:1}
   .inbox .subj{grid-column:2 / 4;grid-row:2;white-space:normal}
   .inbox li .quick{grid-column:2 / 4;grid-row:3;position:static;transform:none;display:flex;background:none;padding:6px 0 0}
   .filter{max-width:none}

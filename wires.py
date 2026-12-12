@@ -72,9 +72,14 @@ _SWITCH_LOCK = threading.Lock()
 
 
 def _svc() -> str:
-    """The desk's own switch door, `bin/gimle-svc` of this release (GIMLE_SVC overrides, as on the desk)."""
-    return os.environ.get("GIMLE_SVC", "").strip() or \
-        os.path.normpath(os.path.join(os.path.dirname(doors.SEAT_DOOR), "..", "..", "bin", "gimle-svc"))
+    """The desk's own switch door, the suite's `bin/gimle-svc`: GIMLE_SVC, else `gimle-svc` on the PATH, else the one
+    beside this folder when the hall still runs from inside the suite's tree. '' when none is there."""
+    import shutil
+    for cand in (os.environ.get("GIMLE_SVC", "").strip(), shutil.which("gimle-svc") or "",
+                 os.path.normpath(os.path.join(os.path.dirname(doors.SEAT_DOOR), "..", "..", "bin", "gimle-svc"))):
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
 
 
 def _host(url: str) -> str:
@@ -106,7 +111,7 @@ def switched_off(now: float | None = None) -> dict:
                 off[name] = {"url": "", "host": "", "at": at}
     except OSError:
         pass
-    if off and os.path.isfile(_svc()):
+    if off and _svc():
         try:
             doc = json.loads(doors.run_door([_svc(), "off", "--json"], timeout=15))
             for r in doc.get("off") or []:
@@ -486,7 +491,7 @@ def read_mail() -> dict:
                              + (" · unread" if t.get("unread") else "") + (" · handled" if handled else ""),
                      "tone": "bronze" if (lane == "needs-you" and not handled) else "",
                      "act": {"type": "mail", "thread": str(t.get("thread_key", ""))[:64], "lane": lane,
-                             "who": who, "subject": subject, "age": age, "unread": bool(t.get("unread")),
+                             "who": who, "subject": subject, "age_days": age, "unread": bool(t.get("unread")),
                              "messages": t.get("messages", 0), "handled": handled,
                              "how": redact(t.get("done_how") or "")[:120] if lane == "done" else "",
                              "marks": marks}})

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """budget.py — the hall's weight at rest: raise it with no page open, measure it, fail when it is too heavy.
 
-    python3 apps/valaskjalf/tests/budget.py [--minutes 10] [--max-mb 150] [--max-cpu 2.0]
+    python3 tests/budget.py [--minutes 10] [--max-mb 150] [--max-cpu 2.0]
                                             [--app <dir>] [--home <dir>] [--port 0]
 
 Plan 408, part D, item 8: under 150 MB and under 2 % of one core at rest, over 10 minutes with no page open.
@@ -13,7 +13,7 @@ swapped memory, and the CPU of the hall plus every program it started and waited
 
 `--watched` holds one page open (an event stream) the whole time, to weigh the hall while he looks.
 
-`--home` is the operator's home the hall reads (default: `YMIR_HOME`, else $HOME/Documents/ymirhome). Point it at the
+`--home` is the operator's home the hall reads (default: `YMIR_HOME`, else Documents/ymirhome in your home). Point it at the
 real home to measure the hall as it lives: its seats, its ssh roads, its Rune log. Nothing is written there, and no
 page, act or line is ever sent. `--app` measures another copy (an older release) with the same ruler.
 

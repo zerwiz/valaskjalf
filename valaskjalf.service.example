@@ -11,7 +11,9 @@ Type=simple
 # glibc keeps up to 8 memory pools per core for a threaded program; two are enough for a hall this size
 Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=%h/.config/valaskjalf/valaskjalf.env
-ExecStart=/usr/bin/python3 %h/gimle/apps/valaskjalf/server.py
+# the release Ymir's app installer points `current` at; from a plain clone, name the clone instead
+WorkingDirectory=%h/.local/share/ymir-apps/valaskjalf/current
+ExecStart=/usr/bin/python3 %h/.local/share/ymir-apps/valaskjalf/current/server.py
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

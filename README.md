@@ -1,5 +1,7 @@
 # Valaskjálf — the fleet's command hall
 
+**Setting one up from nothing:** [Raise your own Valaskjálf](docs/raise-your-own.md).
+
 Valaskjálf is the operator's command hall, behind the suite's sign-in. It shows the whole fleet on one page,
 and it seats him in council with the agents that hold the arm on each machine. Only one identity may enter: his.
 
@@ -152,7 +154,7 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_OPERATOR` | (none, then `GIMLE_OPERATOR`) | the one identity the gate's `Remote-User` must match; with neither set, nobody enters |
 | `VALASKJALF_OPERATOR_NAME` | the identity | the name the morning sentence uses |
 | `VALASKJALF_PORT` · `VALASKJALF_BIND` | `8495` · `127.0.0.1` | loopback only; a wider bind is refused unless `VALASKJALF_ALLOW_WIDE_BIND=1` |
-| `VALASKJALF_STATE` | `~/.local/state/valaskjalf` | the cache of last good answers, and nothing else |
+| `VALASKJALF_STATE` | `$HOME/.local/state/valaskjalf` | the cache of last good answers, and nothing else |
 | `YMIR_HOME` | `$HOME/Documents/ymirhome` when it exists | the operator's home (wake queue, status files, room) |
 | `GIMLE_YMIR_ROOT` | `$HOME/ymir-runtime` | the Ymir runtime holding the doors |
 | `VALASKJALF_PIN` · `VALASKJALF_YMIR_CHECKOUT` | `$HOME/ymir-runtime` · `$HOME/ymir` | the release link and the checkout that drift is counted in |
@@ -176,29 +178,29 @@ Every value comes from the environment. Nothing private is written in this repos
 ## Run it
 
 ```
-VALASKJALF_OPERATOR=<his identity> python3 apps/valaskjalf/server.py
+VALASKJALF_OPERATOR=<his identity> python3 server.py
 ```
 
-Raising it behind the gate on a server is `runbooks/raise-valaskjalf.md`. There it is a path on the suite's
+Raising it behind the gate on a server is `docs/raise-behind-a-gate.md`. There it is a path on the suite's
 portal (`/valaskjalf/`), behind the same sign-in as the desk. The page asks for everything by relative address, so it
 works under that prefix and at `/` alike.
 
 ## Prove it
 
 ```
-python3 apps/valaskjalf/tests/test_hall.py                       # 26 tests: states, seats, WIP, redaction, room, gate,
+python3 tests/test_hall.py                       # 26 tests: states, seats, WIP, redaction, room, gate,
                                                                  # the stream (a change within 2 s), acts, the merge law
-node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity>  # three sizes: screenshots + 35 measurements
-node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --states   # the four states drawn
-node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --live     # 390 and 1440: the sentence, every row
+node tests/shots.mjs <base> <out-dir> <identity>  # three sizes: screenshots + 35 measurements
+node tests/shots.mjs <base> <out-dir> <identity> --states   # the four states drawn
+node tests/shots.mjs <base> <out-dir> <identity> --live     # 390 and 1440: the sentence, every row
                                                                             # clickable, the action sheet, the merge
                                                                             # confirm (never clicked), the toast
-python3 apps/valaskjalf/tests/fixture_hall.py <dir>   # a hall of invented names, for shots that may be published
-python3 apps/valaskjalf/tests/test_light.py           # the Rune log, the watcher, the room, a door that hangs, and a
+python3 tests/fixture_hall.py <dir>                  # a hall of invented names, for shots that may be published
+python3 tests/test_light.py           # the Rune log, the watcher, the room, a door that hangs, and a
                                                       # one-minute budget run (VALASKJALF_BUDGET_MINUTES)
-python3 apps/valaskjalf/tests/budget.py               # the budget: ten minutes at rest, no page open, against the
+python3 tests/budget.py               # the budget: ten minutes at rest, no page open, against the
                                                       # real home; under 150 MB and 2 % of a core, else exit 1
-python3 apps/valaskjalf/tests/budget.py --watched     # the same with one page open; the budget is for rest,
+python3 tests/budget.py --watched     # the same with one page open; the budget is for rest,
                                                       # so with a page open read its numbers, not its exit code
 ```
 
@@ -227,7 +229,7 @@ When the tower does not answer, Services is **DOWN**, naming the install command
 himinbjorg`). Doors still answers, with one amber `tunnels — unmeasured` row. Every row from the tower passes the same
 cleaner as a declared JSON door (`doors.clean_door`), so no address reaches the page.
 
-Prove it: `python3 apps/valaskjalf/tests/test_tower.py` (5 tests, against a fake tower on a free loopback port).
+Prove it: `python3 tests/test_tower.py` (5 tests, against a fake tower on a free loopback port).
 
 ## CHANGE LOG
 
