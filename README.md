@@ -79,6 +79,13 @@ Every panel is in exactly one state, and each state is drawn differently.
 A failed read is never a zero. The panel's footer always names the road that answered: `local`, `local · cache`
 or `skip — <why>`.
 
+**His switch is the truth** (plan 404). A service he switched off at the desk is *off by you*: its door, its
+watchtower row and any alarm that names its address show the quiet `off` mark, in no alarm colour, and are counted
+nowhere as broken. The hall reads the marks `bin/gimle-svc stop` leaves (`GIMLE_SWITCH_DIR`, else
+`~/.local/state/gimle/switched-off/`), the addresses from `gimle-svc off --json`, and the desk's
+`state/desk-switches.json` once the desk writes it. An alarm is matched only by an address it names, never by a
+bare word, so a real failure still rings. A door marked off that answers anyway says so.
+
 ## The seat states
 
 Every arm holder and every errand is in one of these states. Each is measured, never guessed. The arm is what

@@ -163,7 +163,8 @@ def clean_door(doc, source: str) -> dict:
             continue
         row = {"text": redact(r.get("text", "")), "meta": redact(r.get("meta", "")),
                "tone": r.get("tone", "") if r.get("tone") in ("bronze", "amber", "red") else ""}
-        if r.get("state") in ("held", "idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished"):
+        if r.get("state") in ("held", "idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished",
+                              "off"):
             row["state"] = r["state"]
         act = r.get("act")
         if isinstance(act, dict) and act.get("type") in ACT_TYPES:     # what the row IS; acts.py validates every field

@@ -67,6 +67,100 @@ def secret(name: str) -> str:
     return _SECRETS["keys"].get(name, "")
 
 
+# ── his switch is the truth (plan 404): what he switched off at the desk is off, never broken ─────────────
+_SWITCH: dict = {"at": 0.0, "off": {}}
+_SWITCH_LOCK = threading.Lock()
+
+
+def _svc() -> str:
+    """The desk's own switch door, `bin/gimle-svc` of this release (GIMLE_SVC overrides, as on the desk)."""
+    return os.environ.get("GIMLE_SVC", "").strip() or \
+        os.path.normpath(os.path.join(os.path.dirname(doors.SEAT_DOOR), "..", "..", "bin", "gimle-svc"))
+
+
+def _host(url: str) -> str:
+    m = re.match(r"^[a-z]+://([^/:?#]+)", str(url or "").strip(), re.I)
+    return m.group(1).lower() if m else ""
+
+
+def switched_off(now: float | None = None) -> dict:
+    """service name → {"url", "host", "at"} for every service he switched off at the desk. Read at most every 30 s.
+
+    Three roads, all his switch: the marks `gimle-svc stop` leaves (GIMLE_SWITCH_DIR, else
+    ~/.local/state/gimle/switched-off/<name>, the content is when), `gimle-svc off --json` for each one's address,
+    and the desk's `desk-switches.json` (plan 404, `$YMIR_HOME/state/`, or VALASKJALF_DESK_SWITCHES) once the desk
+    writes it, where a later `on` wins. A road that cannot be read adds nothing; it never makes a service look off."""
+    now = time.time() if now is None else now
+    with _SWITCH_LOCK:
+        if now - _SWITCH["at"] < 30:
+            return _SWITCH["off"]
+    off: dict = {}
+    folder = os.path.expanduser(os.environ.get("GIMLE_SWITCH_DIR", "").strip() or "~/.local/state/gimle/switched-off")
+    try:
+        for name in os.listdir(folder):
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+                try:
+                    with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                        at = fh.read(64).strip()
+                except OSError:
+                    at = ""
+                off[name] = {"url": "", "host": "", "at": at}
+    except OSError:
+        pass
+    if off and os.path.isfile(_svc()):
+        try:
+            doc = json.loads(doors.run_door([_svc(), "off", "--json"], timeout=15))
+            for r in doc.get("off") or []:
+                if isinstance(r, dict) and r.get("name") in off:
+                    off[r["name"]].update(url=str(r.get("url") or ""), host=_host(r.get("url", "")))
+        except (DoorError, ValueError, AttributeError):
+            pass
+    home = doors.ymir_home()
+    desk = os.environ.get("VALASKJALF_DESK_SWITCHES", "").strip() or \
+        (os.path.join(home, "state", "desk-switches.json") if home else "")
+    try:
+        with open(desk, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        rows = doc.get("services", doc) if isinstance(doc, dict) else doc
+        if isinstance(rows, dict):
+            rows = [dict(v, service=k) for k, v in rows.items() if isinstance(v, dict)]
+        for r in rows if isinstance(rows, list) else []:
+            name = str(r.get("service") or r.get("name") or "") if isinstance(r, dict) else ""
+            if not name:
+                continue
+            if str(r.get("state", "")).lower() in ("off", "stopped", "switched off"):
+                url = str(r.get("url") or off.get(name, {}).get("url", ""))
+                off[name] = {"url": url, "host": _host(url), "at": str(r.get("at") or "")}
+            else:
+                off.pop(name, None)
+    except (OSError, ValueError, AttributeError):
+        pass
+    with _SWITCH_LOCK:
+        _SWITCH.update(at=now, off=off)
+    return off
+
+
+def off_by_him(name: str = "", url: str = "", text: str = "") -> dict | None:
+    """The switched-off service this door, row or alarm is about, or None. A name matches a name exactly; an
+    address matches by its host; free text (an alarm) matches only by a host it names, never by a bare word, so a
+    real alarm is never hidden by a service that happens to share a word with it."""
+    off = switched_off()
+    if not off:
+        return None
+    name, host, low = str(name or "").strip().lower(), _host(url), str(text or "").lower()
+    for svc, v in off.items():
+        if name and name == svc.lower():
+            return dict(v, service=svc)
+        if v["host"] and (host == v["host"] or (low and re.search(rf"(?<![\w.-]){re.escape(v['host'])}(?![\w-])", low))):
+            return dict(v, service=svc)
+    return None
+
+
+def off_words(hit: dict, lead: bool = True) -> str:
+    at = f" ({hit['at'][:16].replace('T', ' ')})" if hit.get("at") else ""
+    return ("off by you: " if lead else "") + f"{hit['service']} switched off at the desk{at}; not a fault"
+
+
 # ── the Runes: notify lines, refusals, and the hall's own acks ───────────────────────────────────────
 def runes_path() -> str:
     home = doors.ymir_home()
@@ -211,15 +305,20 @@ def read_now() -> dict:
     rows, now = runes(), time.time()
     gone = muted(rows, now)
     window = float(os.environ.get("VALASKJALF_NOW_HOURS", "24")) * 3600
-    seen, alarms = set(), []
+    seen, alarms, off = set(), [], []
     for a in sorted(notify_rows(rows), key=lambda a: -a["epoch"]):
         if a["level"] not in LOUD or now - a["epoch"] > window or a["key"] in gone or a["key"] in seen:
             continue
         seen.add(a["key"])
-        alarms.append({"text": redact(a["text"])[:200], "meta": f"{a['level']} · {a['actor']} · "
-                       f"{age_words(now - a['epoch'])} ago", "tone": "bronze" if a["level"] == "CRITICAL" else "amber",
-                       "act": {"type": "alarm", "key": a["key"], "level": a["level"], "actor": a["actor"],
-                               "source": "runes", "at": a["epoch"]}})
+        row = {"text": redact(a["text"])[:200], "meta": f"{a['level']} · {a['actor']} · "
+               f"{age_words(now - a['epoch'])} ago", "tone": "bronze" if a["level"] == "CRITICAL" else "amber",
+               "act": {"type": "alarm", "key": a["key"], "level": a["level"], "actor": a["actor"],
+                       "source": "runes", "at": a["epoch"]}}
+        hit = off_by_him(text=a["text"])
+        if hit:                                  # about a service he switched off: shown, quiet, never counted
+            off.append(dict(row, tone="", state="off", meta=f"{row['meta']} · {off_words(hit)}"))
+        else:
+            alarms.append(row)
     try:
         wakes = doors.read_now()["rows"]
     except DoorError as exc:
@@ -229,8 +328,9 @@ def read_now() -> dict:
     acked = sum(1 for v in gone.values() if v["how"] == "ack")
     pr_news = sum(1 for a in notify_rows(rows, pr_notices=True)
                   if a["level"] in LOUD and now - a["epoch"] <= window and is_pr_notice(a["text"]))
-    return {"number": len(alarms), "unit": f"loud alarms unacknowledged · {len(wakes)} wakes waiting",
-            "rows": alarms + [w for w in wakes if w["act"]["key"] not in gone],
+    return {"number": len(alarms), "unit": f"loud alarms unacknowledged · {len(wakes)} wakes waiting"
+                                           + (f" · {len(off)} about what you switched off" if off else ""),
+            "rows": alarms + [w for w in wakes if w["act"]["key"] not in gone] + off,
             "note": "the events store (plan 333) is not written yet: Now reads the notify Runes (HIGH · CRITICAL, "
                     f"24 h) and the wake queue; {acked} acknowledged here, {len(gone) - acked} silenced; "
                     f"{pr_news} pull-request notices are left to the Work panel, which shows the PRs themselves"}
@@ -255,10 +355,12 @@ def read_repeats() -> dict:
     for g in reps:
         a = g["a"]
         silenced = a["key"] in gone
+        hit = off_by_him(text=a["text"])
         out.append({"text": f"×{g['n']} · {redact(a['text'])[:170]}",
                     "meta": f"{a['level'] or 'notice'} · first {age_words(now - g['first'])} ago · last "
-                            f"{age_words(now - g['last'])} ago" + (" · silenced" if silenced else ""),
-                    "tone": "" if silenced else ("amber" if g["n"] >= 20 else ""),
+                            f"{age_words(now - g['last'])} ago" + (" · silenced" if silenced else "")
+                            + (f" · {off_words(hit)}" if hit else ""),
+                    "tone": "" if silenced or hit else ("amber" if g["n"] >= 20 else ""),
                     "act": {"type": "alarm", "key": a["key"], "level": a["level"], "actor": a["actor"],
                             "source": "runes", "at": a["epoch"], "repeat": g["n"]}})
     return {"number": len(out), "unit": f"alarms ringing 3+ times in {int(window // 86400)} days",
@@ -673,8 +775,22 @@ def read_tower(door: str, timeout: float = 8) -> dict:
     return doors.clean_door(doc, f"the watchtower's {door} door")
 
 
+def quiet_off(doc: dict) -> dict:
+    """A watchtower row about a service he switched off is off by him: no alarm colour, and not in the count."""
+    for r in doc.get("rows", []):
+        act = r.get("act") or {}
+        name = act.get("id") or act.get("name") or act.get("service") or r.get("text", "").split(" — ", 1)[0].strip()
+        hit = off_by_him(name=name)
+        if not hit:
+            continue
+        if r.get("tone") in ("red", "amber") and isinstance(doc.get("number"), int) and doc["number"] > 0:
+            doc["number"] -= 1
+        r.update(tone="", state="off", meta=(r.get("meta", "") + " · " if r.get("meta") else "") + off_words(hit))
+    return doc
+
+
 def read_services() -> dict:
-    out = read_tower("services")
+    out = quiet_off(read_tower("services"))
     out["note"] = ("every service and container on the watchtower's machine, judged there (unit, container or "
                    "port); the address is never shown")
     return out
@@ -708,20 +824,28 @@ def read_doors() -> dict:
         t.join(10)
     tone = {"answering": "", "listening but unrouted": "amber", "refused at the edge": "amber",
             "configured but stale": "red", "absent": "red"}
-    rows = []
-    for k, _ in items:
+    rows, quiet = [], 0
+    for k, url in items:
         word, why = results.get(k, ("absent", "the probe did not return"))
-        rows.append({"text": f"{k} — {word}", "meta": redact(why), "tone": tone[word], "word": word,
-                     "act": {"type": "door", "id": k}})
+        hit = off_by_him(name=k, url=url)
+        if hit and word != "answering":          # his switch is the truth: off is off, never red (plan 404)
+            quiet += 1
+            rows.append({"text": f"{k} — off by you", "meta": off_words(hit, lead=False), "tone": "", "word": "off",
+                         "state": "off", "act": {"type": "door", "id": k}})
+            continue
+        rows.append({"text": f"{k} — {word}", "meta": redact(why) + (" · marked off at the desk, yet it answers"
+                                                                    if hit else ""),
+                     "tone": tone[word], "word": word, "act": {"type": "door", "id": k}})
     rows.sort(key=lambda r: (r["tone"] == "", r["text"]))
     bad = sum(1 for r in rows if r["tone"])
-    unit = f"of {len(rows)} doors not answering" if rows else "doors declared"
+    unit = (f"of {len(rows)} doors not answering" + (f" · {quiet} off by you" if quiet else "")) if rows \
+        else "doors declared"
     note = ("the services register (public-surfaces.py), each door probed live; the address is never shown" if rows
             else "the services register declares no public door")
     # The Cloudflare tunnels behind those doors, as the watchtower measured them: connected or dead, and whether
     # anything answers behind each. A tower that does not answer is one amber row, never a silent omission.
     try:
-        tun = read_tower("tunnels")
+        tun = quiet_off(read_tower("tunnels"))
         # Counted apart: tunnels added into `bad` made the header read "18 of 5 doors".
         if rows:
             unit += f" · tunnels: {tun['number']} {tun['unit']}"
