@@ -1,0 +1,17 @@
+path	reason
+apps/valaskjalf/AUDIT.md	a path in the home written with its variable ($YMIR_HOME/hodd/...), as the private-path gate asks
+apps/valaskjalf/README.md	paths written with their variables; commands run from this repository's root; a link to docs/raise-your-own.md
+apps/valaskjalf/doors.py	home paths built at run time, home paths in messages written with $YMIR_HOME; redact() also covers a macOS home
+apps/valaskjalf/room_sync.py	the runtime's default path built at run time
+apps/valaskjalf/seatdoor.py	home paths built at run time; redact() also covers a macOS home
+apps/valaskjalf/server.py	home paths built at run time or written with $YMIR_HOME; a seat name in a comment replaced with an invented one
+apps/valaskjalf/static/hall.css	the inbox's age column has the class `sent` (the private-path gate reads the old class name, written with its dot, as a vault file's extension)
+apps/valaskjalf/static/hall.js	the inbox row's field is age_days (as wires.py sends it); a home path written with $YMIR_HOME
+apps/valaskjalf/tests/budget.py	the home's default built at run time; run from this repository's root
+apps/valaskjalf/tests/fixture_hall.py	run from this repository's root
+apps/valaskjalf/tests/shots.mjs	run from this repository's root
+apps/valaskjalf/tests/test_hall.py	a machine name replaced with an invented one; the invented home path assembled at run time; run from the root
+apps/valaskjalf/tests/test_room_door.py	a machine name and a seat name replaced with invented ones
+apps/valaskjalf/tests/test_tower.py	run from this repository's root
+apps/valaskjalf/valaskjalf.service.example	the unit runs the release Ymir's installer seats, not the suite's tree
+apps/valaskjalf/wires.py	the inbox row's field is age_days; gimle-svc found on GIMLE_SVC or the PATH outside the suite; home paths written with $YMIR_HOME
