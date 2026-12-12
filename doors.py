@@ -29,6 +29,7 @@ import re
 import datetime as _dt_quiet
 import shlex
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, wait
 import threading
 import time
 import urllib.request
@@ -148,7 +149,7 @@ def run_door(argv: list[str], timeout: float, cwd: str | None = None) -> str:
     return proc.stdout
 
 
-ACT_TYPES = {"alarm", "wake", "seat", "errand", "cron", "pr", "mail", "card", "door", "drift", "panel"}
+ACT_TYPES = {"alarm", "wake", "seat", "errand", "cron", "pr", "mail", "door", "drift", "panel"}
 
 
 def clean_door(doc, source: str) -> dict:
@@ -162,7 +163,8 @@ def clean_door(doc, source: str) -> dict:
             continue
         row = {"text": redact(r.get("text", "")), "meta": redact(r.get("meta", "")),
                "tone": r.get("tone", "") if r.get("tone") in ("bronze", "amber", "red") else ""}
-        if r.get("state") in ("idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished"):
+        if r.get("state") in ("held", "idle", "working", "silent", "asked-to-stop", "asleep", "unmeasured", "wip", "finished",
+                              "off"):
             row["state"] = r["state"]
         act = r.get("act")
         if isinstance(act, dict) and act.get("type") in ACT_TYPES:     # what the row IS; acts.py validates every field
@@ -193,7 +195,7 @@ def json_door(env_key: str, timeout: float = 20) -> dict:
 
 # ── The collector: every seat's door, asked over the road the fleet already has ──────────────────────
 SEAT_DOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seatdoor.py")
-SEAT_STATES = ("idle", "working", "silent", "asked-to-stop", "asleep")
+SEAT_STATES = ("held", "idle", "working", "silent", "asked-to-stop", "asleep")
 
 
 def wip_limit() -> int:
@@ -226,10 +228,18 @@ class Collector:
     door handed on stdin — fixed arguments, the same road arm-send.sh takes, and nothing the page shows ever
     becomes part of the command. A seat that does not answer is SILENT with its last good answer and its age,
     never a zero and never the ssh error text (which carries an address). A seat the registry marks `dark` is
-    asked once an hour, not every cycle."""
+    asked once an hour, not every cycle, and a seat whose road failed is asked again after 2, then 5, then every
+    10 minutes."""
+
+    BACKOFF = (120, 300, 600)
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.reading = threading.Lock()        # one collection at a time: a second reader takes its answer
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="valaskjalf-seat")
+        self.failed: dict[str, dict] = {}      # seat → {"n": failures in a row, "until": epoch, "reason": …}
+        self.here_stale = False
+        self.here_at = 0.0
         self.good: dict[str, dict] = {}
         self.last: dict[str, dict] = {}
         self.asked: dict[str, float] = {}
@@ -267,11 +277,33 @@ class Collector:
         doc["road"] = "door"
         return doc
 
-    def read(self) -> dict:
-        every = float(os.environ.get("VALASKJALF_COLLECT_SECONDS", "30"))
+    def stale_here(self) -> None:
+        """This seat's records moved. Only this seat is read again; no road is opened for it."""
+        self.here_stale = True
+
+    def _reread_here(self, here: str) -> None:
+        gap = float(os.environ.get("VALASKJALF_HERE_SECONDS", "10"))
+        if not self.here_stale or time.time() - self.here_at < gap:
+            return
+        self.here_stale, self.here_at = False, time.time()
+        try:
+            doc = self._ask(here, {}, here)
+        except Exception:  # noqa: BLE001 — the last answer stands until the next full read
+            return
         with self.lock:
-            if self.result and time.time() - self.at < every:
-                return self.result
+            self.good[here] = doc
+            seats = [dict(s, doc=doc, answer="live") if s["machine"] == here else s for s in self.result["seats"]]
+            self.result = dict(self.result, seats=seats)
+
+    def read(self) -> dict:
+        with self.reading:
+            return self._read()
+
+    def _read(self) -> dict:
+        every = float(os.environ.get("VALASKJALF_COLLECT_SECONDS", "30"))
+        if self.result and time.time() - self.at < every:
+            self._reread_here(here_name())
+            return self.result
         hosts = fleet_registry()
         here = os.uname().nodename.split(".")[0]
         names = [n for n, h in hosts.items() if isinstance(h, dict) and
@@ -279,7 +311,7 @@ class Collector:
         if here not in names:
             names.append(here)
         now = time.time()
-        jobs, seats = [], {}
+        seats: dict = {}
 
         def one(n):
             h = hosts.get(n) or {}
@@ -287,23 +319,33 @@ class Collector:
             if dark and n != here and now - self.asked.get(n, 0) < 3600:
                 seats[n] = {"answer": "skip", "reason": "the registry marks it dark; asked once an hour"}
                 return
+            fail = self.failed.get(n)
+            if fail and n != here and now < fail["until"]:
+                seats[n] = {"answer": "silent", "reason": fail["reason"],
+                            "retry": f"asked again in {age_words(fail['until'] - now)}"}
+                return
             self.asked[n] = now
             try:
                 doc = self._ask(n, h, here)
                 with self.lock:
                     self.good[n] = doc
+                self.failed.pop(n, None)
                 seats[n] = {"answer": "live"}
+                return
             except DoorError as exc:
-                seats[n] = {"answer": "silent", "reason": exc.reason}
+                reason = exc.reason
             except Exception as exc:  # noqa: BLE001 — a seat's bug is a silent seat, never a dead hall
-                seats[n] = {"answer": "silent", "reason": f"its answer could not be read ({exc.__class__.__name__})"}
+                reason = f"its answer could not be read ({exc.__class__.__name__})"
+            seats[n] = {"answer": "silent", "reason": reason}
+            if n != here:
+                k = (fail or {}).get("n", 0)
+                self.failed[n] = {"n": k + 1, "reason": reason,
+                                  "until": time.time() + self.BACKOFF[min(k, len(self.BACKOFF) - 1)]}
+                seats[n]["retry"] = f"asked again in {age_words(self.BACKOFF[min(k, len(self.BACKOFF) - 1)])}"
 
-        for n in names:
-            t = threading.Thread(target=one, args=(n,), daemon=True)
-            t.start()
-            jobs.append(t)
-        for t in jobs:
-            t.join(float(os.environ.get("VALASKJALF_SEAT_TIMEOUT", "25")) + 5)
+        wait([self.pool.submit(one, n) for n in names],
+             timeout=2 * float(os.environ.get("VALASKJALF_SEAT_TIMEOUT", "25")) + 5)
+        self.here_stale, self.here_at = False, time.time()
         out = []
         for n in sorted(names):
             got = seats.get(n) or {"answer": "silent", "reason": "the ask did not return"}
@@ -327,8 +369,11 @@ def holder_row(seat: dict, now: float) -> dict:
                 "machine": n, "act": {"type": "seat", "machine": n, "seat": "", "pane": "", "state": "silent"}}
     if seat["answer"] != "live":
         age = f"; last answer {age_words(now - doc['measured_epoch'])} ago" if doc else "; never answered"
+        if seat.get("retry"):
+            age += f"; {seat['retry']}"
         who = (doc or {}).get("holder") or {}
-        return {"text": f"{n} — {who.get('seat') or 'unnamed'}", "meta": f"silent · {seat['reason']}{age}",
+        road = f"road: ssh to {n}, as the fleet registry names it (bin/fleet/fleet-status.sh {n} says why)"
+        return {"text": f"{n} — {who.get('seat') or 'unnamed'}", "meta": f"silent · {seat['reason']}{age} · {road}",
                 "tone": "amber", "state": "silent", "machine": n, "seat": who.get("seat", ""),
                 "act": {"type": "seat", "machine": n, "seat": who.get("seat", ""), "pane": who.get("pane", ""),
                         "state": "silent"}}
@@ -351,10 +396,10 @@ def read_seats_fleet() -> dict:
     rows = [holder_row(s, now) for s in col["seats"]]
     if not any(s["answer"] == "live" for s in col["seats"]):
         raise DoorError("down", "no seat's door answered this cycle")
-    order = {"asked-to-stop": 0, "silent": 1, "asleep": 2, "unmeasured": 3, "working": 4, "idle": 5}
+    order = {"asked-to-stop": 0, "silent": 1, "asleep": 2, "unmeasured": 3, "working": 4, "idle": 5, "held": 6}
     rows.sort(key=lambda r: (order.get(r["state"], 9), r["text"]))
     counts = {s: sum(1 for r in rows if r["state"] == s) for s in SEAT_STATES + ("unmeasured",)}
-    held = sum(1 for r in rows if r["state"] in ("idle", "working", "asked-to-stop"))
+    held = sum(1 for r in rows if r["state"] in ("held", "idle", "working", "asked-to-stop"))
     roads = sorted({s["doc"].get("road", "?") for s in col["seats"] if s["answer"] == "live" and s.get("doc")})
     return {"number": held, "unit": "arm holders at the helm · " +
             " · ".join(f"{v} {k}" for k, v in counts.items() if v),
@@ -575,22 +620,33 @@ def read_drift() -> dict:
         {"text": f"origin/main {head}", "meta": fetched, "tone": "amber" if "failed" in fetched else "",
          "act": {"type": "drift", "machine": here_name(), "behind": behind}},
     ]
-    here = os.uname().nodename.split(".")[0]
-    seen = False
-    for seat in (COLLECTOR.result or {}).get("seats", []):
+    here = here_name()
+    others = [s for s in (COLLECTOR.result or {}).get("seats", []) if s["machine"] != here]
+    for seat in others:
         h = (seat.get("doc") or {}).get("holder") or {}
-        if seat["machine"] == here or not h.get("pin"):
+        name, theirs = seat["machine"], str(h.get("pin") or "")
+        stale = "" if seat["answer"] == "live" else "seat silent, its last known pin · "
+        count = None
+        if re.fullmatch(r"[0-9a-f]{7,40}", theirs):
+            try:
+                count = int(run_door(["git", "-C", checkout, "rev-list", "--count", f"{theirs}..origin/main"],
+                                     timeout=15).strip())
+            except (DoorError, ValueError):
+                count = None
+        if count is None:
+            why = (f"its pin {theirs[:12]} is not a commit this checkout knows" if theirs
+                   else "it reported no pin")
+            rows.append({"text": f"{name} — not checked", "meta": f"{stale}{why}", "tone": "amber",
+                         "act": {"type": "panel", "panel": "fleet"}})
             continue
-        seen = True
-        rows.append({"text": f"{seat['machine']} pin {h['pin'][:12]}",
-                     "meta": f"{h.get('behind') or '?'} behind, as the seat counts it (its own main, maybe unfetched)",
-                     "tone": "amber" if h.get("behind") not in ("", "0", None) else "",
-                     "act": {"type": "drift", "machine": seat["machine"], "behind": h.get("behind")}})
-    if not seen:
+        rows.append({"text": f"{name} pin {theirs[:12]}", "meta": f"{stale}{count} behind origin/main",
+                     "tone": "amber" if count or stale else "",
+                     "act": {"type": "drift", "machine": name, "behind": count}})
+    if not others:
         rows.append({"text": "the other seats", "meta": "not measured yet — the collector has not read them",
                      "tone": "", "act": {"type": "panel", "panel": "fleet"}})
-    return {"number": behind, "unit": "commits behind origin/main", "rows": rows,
-            "note": "counted with git rev-list against origin/main, never local main"}
+    return {"number": behind, "unit": "commits behind origin/main, this seat", "rows": rows,
+            "note": "every seat's pin counted here against the origin/main this hall fetched, never a seat's own count"}
 
 
 _FETCH = {"at": 0.0, "ok": False, "lock": threading.Lock()}
@@ -638,8 +694,14 @@ def read_crons() -> dict:
 
 
 def read_vexa() -> dict:
-    """Vexa (meeting bots and transcription) on the heart, read through its gateway."""
-    url = os.environ.get("VEXA_URL", "").strip() or "http://127.0.0.1:8056"
+    """Vexa (meeting bots and transcription), only when it runs on this server. Another company's server is never
+    asked; with no Vexa of our own the panel says it is owed, never red."""
+    url = os.environ.get("VEXA_URL", "").strip().rstrip("/")
+    if not url:
+        raise DoorError("unconfigured", "VEXA_URL — owed: where Gimlé's own Vexa runs is not decided yet "
+                                        "(plan 408, question 4)")
+    if not re.match(r"^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", url):
+        raise DoorError("unconfigured", "VEXA_URL — owed: the hall reads only a Vexa on this server (loopback)")
     key = os.environ.get("VEXA_ADMIN_KEY", "").strip()
     if not key:
         raise DoorError("unconfigured", "VEXA_ADMIN_KEY — Vexa's admin key (in the vault, by name)")
@@ -697,7 +759,6 @@ PANELS: dict[str, dict] = {
     "services": {"title": "Services", "every": 60, "depth": "section", "sources": [], "read": _wired("read_services")},
     "crons":    {"title": "Crons", "every": 120, "depth": "section", "sources": ["seats"],
                  "read": _local_crons_fallback},
-    "board":    {"title": "His board", "every": 120, "depth": "section", "sources": [], "read": _wired("read_board")},
 }
 
 
@@ -720,6 +781,7 @@ class Board:
         self.last_ok: dict[str, bool] = {}
         self.sig: dict[str, str] = {}
         self.listeners: list = []          # f(pid, changed: bool) — the event stream listens here
+        self.slow: dict[str, int] = {}      # pid → timeouts in a row: a door that hangs is asked less often
         self.path = os.path.join(state_dir, "cache.json") if state_dir else ""
         if self.path:
             try:
@@ -745,8 +807,18 @@ class Board:
         try:
             result = read_panel(pid)
         except DoorError as exc:
+            reason, retry = exc.reason, None
             with self.lock:
-                self.fail[pid] = {"state": exc.state, "reason": exc.reason, "at": time.time()}
+                if "did not answer within" in reason:
+                    # a door that hangs costs its whole timeout every turn (claim.sh: 3 s of CPU, 30 s, each minute):
+                    # it is asked again after 2, 4, 8 … times its clock, at most every 10 minutes
+                    n = self.slow[pid] = self.slow.get(pid, 0) + 1
+                    wait = min(600.0, PANELS[pid]["every"] * 2 ** n)
+                    retry = time.time() + wait
+                    reason += f"; asked again in {age_words(wait)}"
+                else:
+                    self.slow.pop(pid, None)
+                self.fail[pid] = {"state": exc.state, "reason": reason, "at": time.time(), "retry_at": retry}
                 self.last_ok[pid] = False
             return
         except Exception as exc:  # noqa: BLE001 — a reader's bug is a down panel, never a dead hall
@@ -759,6 +831,7 @@ class Board:
             self.good[pid] = dict(result, measured=time.time())
             self.last_ok[pid] = True
             self.fail.pop(pid, None)
+            self.slow.pop(pid, None)
         self._save()
 
     def _save(self) -> None:
@@ -872,7 +945,7 @@ def morning_sentence(views: dict[str, dict], name: str, hour: int) -> dict:
     fleet = views.get("fleet")
     if fleet and fleet["state"] in ("live", "cached") and fleet.get("counts"):
         c = fleet["counts"]
-        parts = [f"{c[k]} {k}" for k in ("working", "idle") if c.get(k)]
+        parts = [f"{c[k]} {k}" for k in ("working", "idle", "held") if c.get(k)]
         hard = [f"{c[k]} {'are' if c[k] != 1 else 'is'} {k}" for k in ("silent", "asleep") if c.get(k)]
         text = (", ".join(parts) or "no seat at the helm") + (" at the helm" if parts else "")
         if c.get("unmeasured"):
@@ -912,27 +985,104 @@ def room_dir() -> str:
     return os.path.join(home, "hodd", "rooms", "the-fleet") if home else ""
 
 
+_UPSTREAM: dict = {}
+
+
+def room_upstream(path: str) -> dict:
+    """speaker file → its raw lines on origin/main. A seat's answer is pushed there; this machine's tree may be
+    behind it (its own logs stand in the way of a merge), and the room must not wait for that. Read-only, and
+    re-read only when origin/main moved."""
+    def git(*args: str) -> str:
+        p = subprocess.run(["git", "-C", path, *args], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            raise OSError("git")
+        return p.stdout.decode("utf-8", "replace")
+    try:
+        sha = git("rev-parse", "--verify", "-q", "refs/remotes/origin/main").strip()
+        hit = _UPSTREAM.get(path)
+        if hit and hit[0] == sha:
+            return hit[1]
+        files = {}
+        for name in git("ls-tree", "--name-only", sha, "./").splitlines():
+            if name.endswith(".jsonl") and "/" not in name:
+                files[name] = git("show", f"{sha}:./{name}").split("\n")
+        _UPSTREAM[path] = (sha, files)
+        return files
+    except (OSError, subprocess.TimeoutExpired):
+        return {}                                    # not a clone, or no origin: this machine's files are the room
+
+
+_ROOM: dict = {"key": None, "out": None}
+_ROOM_LOCK = threading.Lock()
+
+
+def _room_key(path: str, limit: int) -> tuple:
+    """What the room's reading depends on: each speaker file, the fetched origin/main (its ref, by stat, so no git
+    runs to learn it has not moved), the quiet settings, and the minute (the quiet speakers fade by the clock)."""
+    marks = []
+    for f in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
+        try:
+            st = os.stat(f)
+            marks.append((f, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    refs = []
+    d = path
+    while d and d != os.path.dirname(d):
+        if os.path.isdir(os.path.join(d, ".git")):
+            for ref in (os.path.join(d, ".git", "refs", "remotes", "origin", "main"), os.path.join(d, ".git", "packed-refs")):
+                try:
+                    st = os.stat(ref)
+                    refs.append((st.st_mtime_ns, st.st_size))
+                except OSError:
+                    refs.append(None)
+            break
+        d = os.path.dirname(d)                       # not in a clone: there is no origin/main to follow
+    return (path, limit, tuple(marks), tuple(refs), int(time.time() // 60),
+            os.environ.get("VALASKJALF_ROOM_QUIET", ""), os.environ.get("VALASKJALF_ROOM_QUIET_HOURS", ""))
+
+
 def read_room(limit: int = 300) -> dict:
+    """The council's lines and asks. Read again only when a speaker file or origin/main moved, or the minute turned.
+    Measured with a page open (plan 408 D): every panel change re-read the room for the morning sentence, and that
+    was half of the hall's own CPU."""
     path = room_dir()
     if not path:
         raise DoorError("unconfigured", "VALASKJALF_ROOM_DIR or YMIR_HOME — where the room's files live")
     if not os.path.isdir(path):
         raise DoorError("down", "the room's directory ($YMIR_HOME/hodd/rooms/the-fleet) is absent")
+    key = _room_key(path, limit)
+    with _ROOM_LOCK:
+        if _ROOM["key"] == key:
+            return _ROOM["out"]
+    out = _read_room(path, limit)
+    with _ROOM_LOCK:
+        _ROOM.update(key=key, out=out)
+    return out
+
+
+def _read_room(path: str, limit: int) -> dict:
     lines = []
-    for file in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
-        speaker_file = os.path.basename(file)[: -len(".jsonl")]
-        try:
-            with open(file, encoding="utf-8", errors="replace") as fh:
-                for n, raw in enumerate(fh, 1):
-                    try:
-                        doc = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(doc, dict):
-                        continue
-                    lines.append(_room_line(doc, speaker_file, n))
-        except OSError:
-            continue
+    local = {os.path.basename(f) for f in glob.glob(os.path.join(path, "*.jsonl"))}
+    upstream = room_upstream(path)
+    for name in sorted(local | set(upstream)):
+        speaker_file = name[: -len(".jsonl")]
+        raws: list[str] = []
+        if name in local:
+            try:
+                with open(os.path.join(path, name), encoding="utf-8", errors="replace") as fh:
+                    raws = fh.read().split("\n")
+            except OSError:
+                pass
+        seen = set(raws)
+        raws += [r for r in upstream.get(name, []) if r not in seen]
+        for n, raw in enumerate(raws, 1):
+            try:
+                doc = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(doc, dict):
+                lines.append(_room_line(doc, speaker_file, n))
     lines.sort(key=lambda x: x["ts"] or "")
     # the quiet speakers (machine chatter, e.g. review-watch's 'asks the lock owner'): shown only while fresh, and their
     # asks never count as his open asks (2026-11-22, the Allfather: 565 stale lines buried the room)
@@ -971,6 +1121,6 @@ def _room_line(doc: dict, speaker_file: str, n: int) -> dict:
     return {"id": f"{speaker_file}:{n}", "ts": str(doc.get("ts") or ""), "from": str(doc.get("from") or speaker_file),
             "machine": str(doc.get("machine") or doc.get("seat") or ""),
             "harness": str(doc.get("harness") or ""),
-            "text": text, "reply_to": doc.get("reply_to"),
+            "text": text, "reply_to": doc.get("reply_to"), "person": bool(doc.get("person")),
             "ask_id": ask.group(1) if ask and not ans else "", "answers": ans.group(1) if ans else "",
             "verdict": verdict, "mentions": re.findall(r"@([\wæœøåöäþðáéíóúý-]+)", text, re.I)}

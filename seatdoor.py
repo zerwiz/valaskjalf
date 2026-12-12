@@ -17,9 +17,12 @@ What it reads, all on the seat:
   <state>/fleet/messages.jsonl         the lines sent to panes — where a stop ask is found
   <state>/.wake-queue                  the arm holder's queue — its length, its oldest line, stop asks to it
 
-Every seat — the arm holder and each errand — is in one of five states (plan 334, its appended panel 2 and the
+The arm is what `rodd-arm.sh who` says it is. A holder whose session is not a herdr pane is `held`.
+
+Every seat — the arm holder and each errand — is in one of these states (plan 334, its appended panel 2 and the
 appended *asleep*):
 
+  held            the arm is held and its heartbeat is fresh, by a session with no herdr pane (holder only)
   idle            the session is open and not in a turn (herdr idle or done)
   working         the session is in a turn (herdr working)
   silent          the seat's heartbeat is stale, or the seat did not answer at all (the collector says that one)
@@ -291,11 +294,15 @@ def classify(pane: dict | None, panes_read: bool, *, finished: bool = False, sto
         return "asleep", "no live session holds the arm on this seat"
     if holder and heartbeat_age is not None and heartbeat_age > silent_after:
         return "silent", f"the arm's heartbeat is {int(heartbeat_age)}s old (silent after {int(silent_after)}s)"
+    if holder and lease_held and (not panes_read or pane is None):
+        # the lease is the proof (rodd-arm.sh who). A holder outside herdr has no pane to find, and is still there
+        beat = f", heartbeat {int(heartbeat_age)}s ago" if heartbeat_age is not None else ""
+        return "held", f"holds the arm outside herdr{beat}; whether it is in a turn is not measured"
     if not panes_read:
         return "unmeasured", "the pane backend could not be read on this seat"
     if pane is None:
         if holder:
-            return "unmeasured", "the arm holder's pane is not among the open panes"
+            return "unmeasured", "the arm holder's pane is not among the open panes, and its lease was not read"
         return "asleep", "its pane is closed and the errand is not finished"
     status = pane.get("status", "")
     if status == "working":

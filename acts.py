@@ -8,7 +8,6 @@ command), and every action that hands, changes or merges something writes one Ru
 is not carved.
 
   alarm   ack · silence 1 h / 1 day · undo        the Rune IS the act: Now reads hall.ack / hall.silence / hall.unack
-          make it a card                          Plane, in his place
   seat    read its pane · send it a line · ask it to stop at a safe point     herdr · bin/fleet/arm-send.sh
   errand  read report · read its question · steer one line · answer · close   eindri-send.sh · eindri-answer.sh ·
                                                                               eindri-acclaim.sh --terminal (another
@@ -16,8 +15,7 @@ is not carved.
   cron    its log tail · run it now (an ask to that seat's arm holder)
   pr      judge (an ask to the heart's keeper) · MERGE as him · merge all green
   mail    done (one line how) · read · undo · check the mailbox now      bin/mail/handle.sh · the import job
-          make it a card · draft a reply (an ask to the arm holder; it waits in Gná's approval, nothing is sent here)
-  card    tick · move · assign · comment                                     Plane, the board's own key
+          draft a reply (an ask to the arm holder; it waits in Gná's approval, nothing is sent here)
   door    probe it now
 
 The merge law (his word, 2026-11-21: "Everything merges!"): a click by him IS his seal. The merge is done with `gh`
@@ -138,8 +136,14 @@ def text_of(body: dict, limit: int = 2000) -> str:
     return t
 
 
+QUIET = "its session has no wake road: it reads the line at its next turn"
+
+
 def arm_send(machine: str, line: str) -> str:
-    run(["bash", door("fleet", "arm-send.sh"), machine, signed(line)], timeout=60)
+    out = run(["bash", door("fleet", "arm-send.sh"), machine, signed(line)], timeout=60)
+    # `rodd-arm tell` queues the line and then says whether anything will wake the holder to read it
+    if "no wake road" in out or "queued, not seen" in out:
+        return f"queued for the arm holder on {machine}, but {QUIET}"
     return f"handed to the arm holder on {machine}"
 
 
@@ -184,93 +188,17 @@ def alarm_unack(body, kick):
     return {"said": "undone — it rings in Now again"}
 
 
-# ── cards (Plane) ────────────────────────────────────────────────────────────────────────────────────
-def _plane():
-    import wires
-    try:
-        return wires.PLANE, wires.PLANE.place()
-    except DoorError as exc:
-        raise Refused(exc.reason, exc.state, 409 if exc.state == "unconfigured" else 502) from None
-
-
-def card_make(body, kick):
-    plane, pl = _plane()
-    title = " ".join(str(body.get("title", "") or "").split())[:200]
-    if not title:
-        raise Refused("a card needs a title")
-    source = redact(str(body.get("source", "") or ""))[:300]
-    html = f"<p>Made in Valaskjálf by his click.</p><p>{_esc(source)}</p>" if source else "<p>Made in Valaskjálf.</p>"
-    try:
-        made = plane.call("POST", plane.path(pl), {"name": title, "description_html": html})
-    except DoorError as exc:
-        raise Refused(exc.reason, "down", 502) from None
-    seq = f"{pl['identifier']}-{made.get('sequence_id', '?')}"
-    rune("card", f"made card {seq} in {pl['name']}: {title}")
-    kick("board")
-    return {"said": f"card {seq} made in {pl['name']}"}
-
-
-def _esc(s: str) -> str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _card_patch(body, fields: dict, what: str, kick, undo=None):
-    plane, pl = _plane()
-    cid = want(body, "id", re.compile(r"^[0-9a-f-]{8,40}$"), "the card")
-    try:
-        plane.call("PATCH", plane.path(pl, cid), fields)
-    except DoorError as exc:
-        raise Refused(exc.reason, "down", 502) from None
-    rune("card", f"{what} on card {pl['identifier']}-{body.get('seq', '?')} in {pl['name']}")
-    kick("board")
-    out = {"said": f"{what} — {pl['identifier']}-{body.get('seq', '?')}"}
-    if undo:
-        out["undo"] = undo
-    return out
-
-
-def card_tick(body, kick):
-    plane, pl = _plane()
-    done = [s for s in plane.states(pl) if s.get("group") == "completed"]
-    if not done:
-        raise Refused("his place has no completed state to tick into")
-    prev = str(body.get("state", "") or "")
-    undo = {"kind": "card.move", "id": body.get("id"), "seq": body.get("seq"), "state": prev} if prev else None
-    return _card_patch(body, {"state": done[0]["id"]}, f"ticked to {done[0].get('name', 'done')}", kick, undo)
-
-
-def card_move(body, kick):
-    plane, pl = _plane()
-    sid = want(body, "state", re.compile(r"^[0-9a-f-]{8,40}$"), "the state")
-    names = {s["id"]: s.get("name", "") for s in plane.states(pl)}
-    if sid not in names:
-        raise Refused("that state is not in his place")
-    return _card_patch(body, {"state": sid}, f"moved to {names[sid]}", kick)
-
-
-def card_assign(body, kick):
-    plane, pl = _plane()
-    mid = want(body, "member", re.compile(r"^[0-9a-f-]{8,40}$"), "the person")
-    names = {m["id"]: m["name"] for m in plane.members(pl)}
-    if mid not in names:
-        raise Refused("that person is not a member of the workspace")
-    return _card_patch(body, {"assignees": [mid]}, f"assigned to {names[mid]}", kick)
-
-
-def card_comment(body, kick):
-    plane, pl = _plane()
-    cid = want(body, "id", re.compile(r"^[0-9a-f-]{8,40}$"), "the card")
-    text = text_of(body)
-    try:
-        plane.call("POST", plane.path(pl, cid) + "comments/", {"comment_html": f"<p>{_esc(text)}</p>"})
-    except DoorError as exc:
-        raise Refused(exc.reason, "down", 502) from None
-    rune("card", f"commented on card {pl['identifier']}-{body.get('seq', '?')}")
-    kick("board")
-    return {"said": f"comment added to {pl['identifier']}-{body.get('seq', '?')}"}
-
-
 # ── seats ────────────────────────────────────────────────────────────────────────────────────────────
+def seat_road(body, kick):
+    """Why a seat's road is down: the house's own fleet status for that one machine. Reads only."""
+    m = want_machine(body)
+    try:
+        out = run(["bash", door("fleet", "fleet-status.sh"), m], timeout=45)
+    except Refused as exc:
+        out = exc.reason
+    return {"said": f"fleet-status.sh {m}", "lines": redact(out).strip().splitlines()[-30:]}
+
+
 def seat_read(body, kick):
     m = want_machine(body)
     pane = want(body, "pane", PANE, "the pane")
@@ -633,9 +561,7 @@ def door_probe(body, kick):
 
 ACTS = {
     "alarm.ack": alarm_ack, "alarm.silence": alarm_silence, "alarm.unack": alarm_unack,
-    "card.make": card_make, "card.tick": card_tick, "card.move": card_move, "card.assign": card_assign,
-    "card.comment": card_comment,
-    "seat.read": seat_read, "seat.tell": seat_tell, "seat.stop": seat_stop,
+    "seat.road": seat_road, "seat.read": seat_read, "seat.tell": seat_tell, "seat.stop": seat_stop,
     "errand.report": errand_report, "errand.question": errand_question, "errand.steer": errand_steer,
     "errand.answer": errand_answer, "errand.close": errand_close,
     "cron.tail": cron_tail, "cron.run": cron_run,
@@ -646,7 +572,7 @@ ACTS = {
     "door.probe": door_probe,
 }
 
-READS = {"seat.read", "errand.report", "errand.question", "cron.tail"}
+READS = {"seat.road", "seat.read", "errand.report", "errand.question", "cron.tail"}
 _ONE = threading.Lock()   # one act at a time: two clicks never race through the same door
 
 

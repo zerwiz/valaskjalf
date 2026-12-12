@@ -13,18 +13,22 @@ has, and every act leaves a Rune. A panel whose door does not answer says so ins
 
 | Depth | What it is | Where |
 |---|---|---|
-| **The rail** | 240 px of sections: Status · Council · Alarms · Board · Mail · Crons · Work · Doors. It narrows to icons with tooltips (the button at its foot, or `Ctrl+B`), and the choice is remembered on this device. | left edge |
+| **The rail** | 240 px of sections: Status · Council · Alarms · Mail · Crons · Work · Doors. It narrows to icons with tooltips (the button at its foot, or `Ctrl+B`), and the choice is remembered on this device. | left edge |
 | **The glance** | The default view. The morning sentence first, on its own card: the greeting on one line, then each clause on its own line, each a link to the panel it was counted from. Then six panels: fleet, now, workers, mail, pull requests and drift. Each has a title, one number, four rows, a live age, and an *and the rest* link that opens a side sheet. | `#glance` |
 | **The room** | The council, full width. The message list carries an attribution line (machine · harness · when). Mention chips mark who a line wakes. *Ask the council* shows the answers side by side, with disagreements marked, never merged. | `#room` |
 
-The other rail sections open the panels that belong to them, full size: Alarms (now · repeats · refusals), Board,
+The other rail sections open the panels that belong to them, full size: Alarms (now · repeats · refusals),
 Mail, Crons, Work (pull requests · workers · drift) and Doors.
 
 ## Live
 
-The page holds one `EventSource` on `api/stream`. A watcher checks the home's records every half second (the wake
+The page holds one `EventSource` on `api/stream`. While a page is open, a watcher checks the home's records every 2 s (the wake
 queue, the Runes, the status shelf, the room, the mail store, the fleet registry) and re-reads exactly the panels
-built from what changed. Every other door keeps its own short clock. A changed panel is pushed whole; a re-measured
+built from what changed. A folder of many files is listed only when its own change time moved, or once a minute;
+between those, only the files touched in the last hour are read. The Rune log is read from where the last read
+stopped, and the room only when a line lands or `origin/main` moves. Every other door keeps its own short clock; a
+door that hangs (it did not answer within its timeout) is asked again after 2, 4, 8 … times its clock, at most every
+10 minutes, and its panel says when. A changed panel is pushed whole; a re-measured
 one sends its new time, and every age on the page ticks each second. The top bar says which road the page hears
 on: *live stream*, or *polling every 15 s (stream shut)*, the fallback that runs only while the stream is shut.
 
@@ -34,11 +38,10 @@ A click or Enter on a row opens its actions. Each goes to `POST api/act`, throug
 fixed arguments, and each one that hands, changes or merges something writes one Rune (`hall.<kind>`). A toast names
 what was sent and where, with an undo where the door has one. The full table is in `AUDIT.md`.
 
-- **Alarm:** acknowledge · silence 1 h / 1 day · make it a card · open the source. **Seat:** read its pane · send it a
+- **Alarm:** acknowledge · silence 1 h / 1 day · open the source. **Seat:** read its pane · send it a
   line · ask it to stop at a safe point. **Errand:** read report · answer its question · steer · close.
-  **Cron:** log tail · run it now. **Mail:** done (one line how, or a preset) · read · undo · open · make it a card ·
-  ask for a draft reply. **Card:** tick · move ·
-  assign · comment. **Door:** probe now. **Council:** reply · mention · ask the council.
+  **Cron:** log tail · run it now. **Mail:** done (one line how, or a preset) · read · undo · open ·
+  ask for a draft reply. **Door:** probe now. **Council:** reply · mention · ask the council.
 - **PR: merge.** A click by him is his seal. The merge runs `gh pr merge --match-head-commit <the sha he saw>` under
   **his** login only (`VALASKJALF_MERGE_LOGIN`); any other login is refused, and the button says whose it found. Only
   a PR with gates **measured** green and an approved review merges on one click. A red, pending or unmeasured gate
@@ -75,14 +78,23 @@ Every panel is in exactly one state, and each state is drawn differently.
 A failed read is never a zero. The panel's footer always names the road that answered: `local`, `local · cache`
 or `skip — <why>`.
 
-## The five seat states
+**His switch is the truth** (plan 404). A service he switched off at the desk is *off by you*: its door, its
+watchtower row and any alarm that names its address show the quiet `off` mark, in no alarm colour, and are counted
+nowhere as broken. The hall reads the marks `bin/gimle-svc stop` leaves (`GIMLE_SWITCH_DIR`, else
+`~/.local/state/gimle/switched-off/`), the addresses from `gimle-svc off --json`, and the desk's
+`state/desk-switches.json` once the desk writes it. An alarm is matched only by an address it names, never by a
+bare word, so a real failure still rings. A door marked off that answers anyway says so.
 
-Every arm holder and every errand is in one of five states. Each is measured, never guessed.
+## The seat states
+
+Every arm holder and every errand is in one of these states. Each is measured, never guessed. The arm is what
+`rodd-arm.sh who` says it is on that seat, whether or not its holder runs in `herdr`.
 
 | State | Measured from |
 |---|---|
 | **idle** | the session's pane is open and not in a turn (`herdr` idle or done) |
 | **working** | the pane is in a turn |
+| **held** | the arm is held and beating, by a session with no `herdr` pane (arm holders only) |
 | **silent** | the arm's heartbeat is older than `VALASKJALF_SILENT_SECONDS` (300), or the seat did not answer over its road |
 | **asked-to-stop** | a stop was sent to its pane (`fleet/messages.jsonl`) or to the arm holder (the wake queue) in the last `VALASKJALF_STOP_HOURS` (6), and it is still working |
 | **asleep** | the errand is unfinished and its pane is closed, or no live session holds the arm |
@@ -110,13 +122,14 @@ does not answer keeps its last answer, marked silent with its age.
 | Workers | every seat's errands, through the collector; `state/*.status` here when no seat answers | done-but-not-pushed and over-the-WIP-limit rows are bronze |
 | Mail | `bin/mail/threads.sh --json` · `state/gna-mail-last-run.json` | Gná's lanes: needs you · waiting on them · answered · done (marked in the last 30 days); when the mailbox was last read |
 | Pull requests | `gh pr list --json` for each repo in `VALASKJALF_GITHUB_REPOS` | gates from the status rollup; green and approved is bronze (it waits for his merge) |
-| Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout | fetched at most every 15 min, never against local `main` |
+| Drift | `git rev-list --count <pin>..origin/main` in a Ymir checkout, for **every** seat's pin | fetched at most every 15 min; a seat whose pin cannot be counted reads *not checked* |
 | Crons | each seat's `nornir-cron-start.sh --status` and its `cron.log`, through the seat door | next run and exit codes are not written by the clock yet |
 | Refusals | the Runes: `gate-refused`, and notify lines that say *refused* | 24 h |
 | Doors | `bin/fleet/public-surfaces.py --json`, each door probed live | answering · listening but unrouted · configured but stale · absent; the address is never shown |
 | Services | the watchtower's `/doors/services` (Himinbjörg, on loopback) | every service and container on the tower's machine, judged there by unit, container or port: up · down · restarting · failed · off |
-| His board | Plane, `PLANE_API_BASE` + `PLANE_API_TOKEN` by reference, his place `VALASKJALF_BOARD_PLACE` | open cards, grouped by label |
-| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`) |
+| The room | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` in the home, this tree's and `origin/main`'s | his line goes to his own file (`VALASKJALF_ROOM_SPEAKER`) or a declared door (`VALASKJALF_ROOM_DOOR`); with no `@name` it goes to this seat's helm |
+| Work | `bin/agents/claim.sh list --fleet` | the number is the claims held now; stale ones are listed after |
+| Vexa | `VEXA_URL`, on this server only | *owed* until a Vexa runs here; another server is never asked |
 
 ### The seam the collector plugs into
 
@@ -150,9 +163,10 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_GITHUB_REPOS` | (none) | `owner/name,…` whose open PRs the hall shows |
 | `VALASKJALF_MERGE_LOGIN` | (none) | his GitHub login; with it unset, or `gh` signed in as anyone else, nothing merges |
 | `VALASKJALF_KEEPER_MACHINE` | the host with role `heart` in the fleet registry | where *judge this PR* is asked |
-| `VALASKJALF_BOARD_PLACE` · `VALASKJALF_BOARD_ASSIGNEE` | (none) | his place on Plane as `<workspace>/<project>`; only cards assigned to this email or name, when set |
-| `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); only `PLANE_API_TOKEN` and `PLANE_API_BASE` are kept, in memory |
-| `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `0.5` · `15` | how often the records are checked; the stream's keep-alive |
+| `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); no key is kept since the board left (Gimlé plan 359), so nothing reads it now |
+| `VALASKJALF_REST_SECONDS` · `VALASKJALF_HERE_SECONDS` | `300` · `10` | the clock with no page open; how often a status change may re-read this seat |
+| `VEXA_URL` · `VEXA_ADMIN_KEY` | (none) | Vexa on this server (loopback only) and its key |
+| `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `2` · `15` | how often the records are checked while a page is open; the stream's keep-alive |
 | `VALASKJALF_DOOR_<ID>` | (none) | a JSON door that serves panel `<id>` |
 | `VALASKJALF_HIMINBJORG_URL` | `http://127.0.0.1:3896` | the watchtower (Himinbjörg) whose doors serve Services and the tunnel rows in Doors |
 | `VALASKJALF_WIP_LIMIT` | `3` | errands working at once on one seat before it is a bronze row |
@@ -180,6 +194,12 @@ node apps/valaskjalf/tests/shots.mjs <base> <out-dir> <identity> --live     # 39
                                                                             # clickable, the action sheet, the merge
                                                                             # confirm (never clicked), the toast
 python3 apps/valaskjalf/tests/fixture_hall.py <dir>   # a hall of invented names, for shots that may be published
+python3 apps/valaskjalf/tests/test_light.py           # the Rune log, the watcher, the room, a door that hangs, and a
+                                                      # one-minute budget run (VALASKJALF_BUDGET_MINUTES)
+python3 apps/valaskjalf/tests/budget.py               # the budget: ten minutes at rest, no page open, against the
+                                                      # real home; under 150 MB and 2 % of a core, else exit 1
+python3 apps/valaskjalf/tests/budget.py --watched     # the same with one page open; the budget is for rest,
+                                                      # so with a page open read its numbers, not its exit code
 ```
 
 The screenshot proof needs a browser automation library and a browser. `SHOTS_CHROMIUM` names a browser binary
@@ -209,3 +229,10 @@ cleaner as a declared JSON door (`doors.clean_door`), so no address reaches the 
 
 Prove it: `python3 apps/valaskjalf/tests/test_tower.py` (5 tests, against a fake tower on a free loopback port).
 
+## CHANGE LOG
+
+- 2026-12-11 — the board (Plane) left Gimlé (plan 359, at the operator's word): the Board panel, its rail section
+  (`g b`), the card acts (make it a card · tick · move · assign · comment) and the board's two secret keys are gone.
+  Every other panel and act is unchanged. Was: "Status · Council · Alarms · Board · Mail · Crons · Work · Doors", and
+  a *His board* row read from Plane with `VALASKJALF_BOARD_PLACE`. Fix note:
+  `docs/fixes/board/2026-12-11-plane-leaves-gimle.md`.

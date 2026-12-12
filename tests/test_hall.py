@@ -104,10 +104,10 @@ class States(Clean):
         self.assertIn("YMIR_HOME", board.view("now")["reason"])
 
     def test_cache_survives_restart(self):
-        os.environ["VALASKJALF_DOOR_BOARD"] = self.door("board", json.dumps({"rows": [{"text": "x"}]}))
+        os.environ["VALASKJALF_DOOR_PRS"] = self.door("prs", json.dumps({"rows": [{"text": "x"}]}))
         cache = os.path.join(self.tmp, "cache")
-        doors.Board(cache).refresh("board")
-        v = doors.Board(cache).view("board")       # a new hall, no reading yet
+        doors.Board(cache).refresh("prs")
+        v = doors.Board(cache).view("prs")         # a new hall, no reading yet
         self.assertEqual(v["state"], "cached")
         self.assertEqual(v["number"], 1)
 
@@ -121,8 +121,8 @@ class States(Clean):
 
 class Readers(Clean):
     def test_redaction(self):
-        text = doors.redact("ssh: connect to host seat.example.tailnet.net port 22 from 198.51.100.23 at /" "home/someone/x and h:8080")
-        for leak in ("seat.example", "198.51.100.23", "port 22", "/" "home/someone", ":8080"):
+        text = doors.redact("ssh: connect to host seat.example.tailnet.net port 22 from 192.0.2.3 at /" "home/someone/x and h:8080")
+        for leak in ("seat.example", "192.0.2.3", "port 22", "/" "home/someone", ":8080"):
             self.assertNotIn(leak, text)
 
     def test_wake_queue_three_shapes(self):
@@ -272,7 +272,11 @@ class SeatStates(Clean):
         self.assertEqual(c(None, True, finished=True)[0], "finished")
         self.assertEqual(c({"status": "idle"}, True, holder=True, heartbeat_age=900, silent_after=300)[0], "silent")
         self.assertEqual(c(None, True, holder=True, lease_held=False)[0], "asleep")
-        self.assertEqual(c(None, True, holder=True)[0], "unmeasured")                 # never guessed
+        st, why = c(None, True, holder=True, heartbeat_age=4)                         # the arm outside herdr
+        self.assertEqual(st, "held")
+        self.assertIn("heartbeat 4s", why)
+        self.assertEqual(c(None, False, holder=True)[0], "held")                      # no herdr at all: still held
+        self.assertEqual(c(None, True, holder=True, lease_held=None)[0], "unmeasured")  # never guessed
         self.assertEqual(c({"status": "working"}, False)[0], "unmeasured")
 
     def test_stop_words(self):
@@ -322,7 +326,9 @@ class SeatStates(Clean):
         gone = {"machine": "host-b", "answer": "silent", "reason": "its road did not open (ssh)",
                 "doc": {"measured_epoch": now - 600, "holder": {"seat": "Bo", "state": "idle", "why": ""},
                         "errands": [], "finished": []}}
-        doors.COLLECTOR.result, doors.COLLECTOR.at = {"seats": [live, gone], "measured": now}, now
+        # stubbed, not seeded: a hall thread left by an earlier test may collect again at any moment
+        self.addCleanup(setattr, doors.COLLECTOR, "read", doors.COLLECTOR.read)
+        doors.COLLECTOR.read = lambda: {"seats": [live, gone], "measured": now}
         f = doors.read_seats_fleet()
         rows = {r["machine"]: r for r in f["rows"]}
         self.assertEqual(rows["host-a"]["state"], "working")
@@ -344,7 +350,7 @@ class SeatStates(Clean):
 
     def test_clock_is_not_an_address(self):
         self.assertEqual(doors.redact("done at 13:51 CET"), "done at 13:51 CET")
-        self.assertNotIn("8080", doors.redact("host-a:8080 and 192.0.2.11:22"))
+        self.assertNotIn("8080", doors.redact("host-a:8080 and 192.0.2.1:22"))
 
 
 class Live(Clean):
@@ -358,7 +364,7 @@ class Live(Clean):
         with open(self.runes, "w") as fh:
             fh.write("# runes\n")
             fh.write(json.dumps({"timestamp": now, "actor": "garmr", "event": "notify",
-                                 "message": "[garmr/HIGH] a listener on 192.0.2.19:8080 at /" "home/someone/x"}) + "\n")
+                                 "message": "[garmr/HIGH] a listener on 192.0.2.9:8080 at /" "home/someone/x"}) + "\n")
         os.environ["VALASKJALF_OPERATOR"] = "ada"
 
     def serve(self, start=True):
@@ -407,7 +413,7 @@ class Live(Clean):
             time.sleep(0.05)
         self.assertIsNotNone(hit, "the Now panel was pushed within 2 s of the wake queue's write")
         body = "".join(got)
-        for leak in ("192.0.2.19", ":8080", "/" "home/someone"):
+        for leak in ("192.0.2.9", ":8080", "/" "home/someone"):
             self.assertNotIn(leak, body, "redaction holds on the stream")
         c.close()
 
@@ -432,7 +438,7 @@ class Live(Clean):
         now = wires.read_now()
         self.assertEqual(now["number"], 1)
         key = now["rows"][0]["act"]["key"]
-        for leak in ("192.0.2.19", ":8080", "/" "home/someone"):
+        for leak in ("192.0.2.9", ":8080", "/" "home/someone"):
             self.assertNotIn(leak, json.dumps(now))
         with open(self.runes, "a") as fh:
             fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "actor": "valaskjalf",
@@ -504,28 +510,12 @@ class Live(Clean):
         """Table-driven over every kind in acts.ACTS: each act that hands, changes or merges something writes exactly
         one Rune and answers 200; each read writes none. A kind added to ACTS without a row here fails this test."""
         import acts
-        here, cid, sid, mid = acts.here(), "c0ffee00-0001", "5a7e0000-0001", "be0be000-0001"
+        here = acts.here()
         for shelf, name in (("eindri-reports", "e1.md"), ("eindri-questions", "e1.md")):
             os.makedirs(os.path.join(self.home, "state", shelf), exist_ok=True)
             with open(os.path.join(self.home, "state", shelf, name), "w") as fh:
                 fh.write("a line\n")
         os.environ.update(VALASKJALF_MERGE_LOGIN="ada", VALASKJALF_KEEPER_MACHINE=here)
-
-        class Plane:
-            def place(self):
-                return {"identifier": "GIM", "name": "his place"}
-
-            def path(self, pl, card=None):
-                return "/cards/" + (card + "/" if card else "")
-
-            def call(self, method, path, body=None):
-                return {"sequence_id": 9}
-
-            def states(self, pl):
-                return [{"id": sid, "group": "completed", "name": "Done"}]
-
-            def members(self, pl):
-                return [{"id": mid, "name": "Bo"}]
 
         def run(argv, timeout=60, stdin=None):
             if argv[:3] == ["gh", "api", "user"]:
@@ -534,14 +524,13 @@ class Live(Clean):
                 return json.dumps({"result": {"text": "a pane line"}})
             return ""
         carved = []
-        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "_plane", "machines", "_pr_now")}
+        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "machines", "_pr_now")}
         saved_col = doors.COLLECTOR.result if hasattr(doors.COLLECTOR, "result") else None
         self.addCleanup(lambda: ([setattr(acts, k, v) for k, v in saved.items()],
                                  setattr(doors.COLLECTOR, "result", saved_col)))
         acts.rune = lambda kind, msg: carved.append((kind, msg)) or True
         acts.run = run
         acts.door = lambda *parts: "bin/" + "/".join(parts)
-        acts._plane = lambda: (Plane(), Plane().place())
         acts.machines = lambda: {here}
         acts._pr_now = lambda repo, n: {"state": "OPEN", "headRefOid": "a" * 40, "title": "t", "isDraft": False,
                                         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
@@ -552,11 +541,7 @@ class Live(Clean):
             "alarm.ack": {"key": "abcdefabcdef", "text": "x"},
             "alarm.silence": {"key": "abcdefabcdef", "hours": "24"},
             "alarm.unack": {"key": "abcdefabcdef"},
-            "card.make": {"title": "a card", "source": "an alarm"},
-            "card.tick": {"id": cid, "seq": 1, "state": sid},
-            "card.move": {"id": cid, "seq": 1, "state": sid},
-            "card.assign": {"id": cid, "seq": 1, "member": mid},
-            "card.comment": {"id": cid, "seq": 1, "text": "a comment"},
+            "seat.road": {"machine": here},
             "seat.read": {"machine": here, "pane": "w1:p1"},
             "seat.tell": {"machine": here, "text": "a line"},
             "seat.stop": {"machine": here},
@@ -593,6 +578,20 @@ class Live(Clean):
                     self.assertEqual(len(carved), 1, f"{kind} writes exactly one Rune ({carved})")
         self.assertEqual(acts.act("alarm.ack", {"key": "../../etc"}, lambda *a: None)[0], 400, "a key not in its shape")
         self.assertEqual(acts.act("rm.rf", {}, lambda *a: None)[0], 404, "no action that is not in the table")
+
+    def test_the_board_left(self):
+        """Gimlé plan 359: the Board panel and the card acts left with Plane; every other panel and act stays."""
+        import acts
+        self.assertNotIn("board", doors.PANELS)
+        self.assertEqual([k for k in acts.ACTS if k.startswith("card.")], [])
+        self.assertNotIn("card", doors.ACT_TYPES)
+        for pid in ("fleet", "now", "workers", "mail", "prs", "drift", "repeats", "refusals", "unwired", "services",
+                    "crons"):
+            self.assertIn(pid, doors.PANELS)
+        with open(os.path.join(os.path.dirname(HERE), "static", "hall.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        self.assertNotIn("card.make", js)
+        self.assertNotIn('id: "board"', js)
 
     def test_mail_marks_go_through_handle_sh_and_undo(self):
         """Done, Read and their undo are marks through Ymir's bin/mail/handle.sh with fixed arguments; Done takes its
@@ -831,7 +830,7 @@ class Live(Clean):
 
     def test_json_door_carries_actions_redacted(self):
         os.environ["VALASKJALF_DOOR_MAIL"] = self.door("mail-act", json.dumps({"rows": [
-            {"text": "from a@b.example.org", "act": {"type": "mail", "thread": "t1", "subject": "on 198.51.100.11"}},
+            {"text": "from a@b.example.org", "act": {"type": "mail", "thread": "t1", "subject": "on 192.0.2.1"}},
             {"text": "x", "act": {"type": "shell", "cmd": "rm"}}]}))
         r = doors.read_panel("mail")
         self.assertEqual(r["rows"][0]["act"]["subject"], "on ‹address›")

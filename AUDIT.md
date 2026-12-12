@@ -18,7 +18,7 @@ right is this branch. The heart reads the same doors. Where it differs, the last
 | **Workers** | live | live | every seat's status shelf, through the collector | It was wired. Its rows now read the report, read and answer the question, steer one line, or close the errand. |
 | **Council** | live (read only) | live | `$YMIR_HOME/hodd/rooms/the-fleet/*.jsonl` | It had no writer. His line now goes to his own file (`VALASKJALF_ROOM_SPEAKER`), and each `@mention` is handed to that seat's arm holder over the arm wire (`bin/fleet/arm-send.sh`). Carrying the file to the other seats is `VALASKJALF_ROOM_SYNC` (the home's sync door), which the heart's keeper sets. |
 | **Mail** | not set | live | `bin/mail/threads.sh --json` (Gná's lanes) | It had no door named. Gná has **no draft or send door**, so *draft a reply* is an ask to the arm holder, and the draft waits in Gná's approval. |
-| **His board** | not set | live on the heart, down here | Plane, with `PLANE_API_BASE` and `PLANE_API_TOKEN` read by reference through `VALASKJALF_SECRETS_DOOR` | It had no door. On this dev seat the board's address answers 404 for Plane's own `users/me`, so the panel reads DOWN and says so. His place must be named: `VALASKJALF_BOARD_PLACE`. |
+| **His board** | not set | retired 2026-12-11 | — | Plane left Gimlé (plan 359); the panel and its card acts went with it. |
 | **Pull requests** | absent | live | `gh pr list --json` per repository in `VALASKJALF_GITHUB_REPOS` | It did not exist. Gates come from each PR's status rollup. |
 | **Drift** | live | live | `git rev-list --count <pin>..origin/main` | It was wired. A row now asks its seat to update its pin. |
 | **Crons** | down here, live on the heart | live | each seat's `nornir-cron-start.sh --status` and its `cron.log`, through the collector | It read only the local clock, and a worker's seat refuses that door. Now each seat's door reads its own clock. The clock writes no next-run time or exit code yet; the panel says so. |
@@ -55,20 +55,19 @@ every 15 s (stream shut)*. When the stream is open, the poll does nothing.
 
 ## What a click does
 
-Every row carries what it **is**: an alarm, a wake, a seat, an errand, a clock, a PR, a mail thread, a card, a door,
+Every row carries what it **is**: an alarm, a wake, a seat, an errand, a clock, a PR, a mail thread, a door,
 a drift line. A click (or Enter) opens its actions in the side sheet. Every action goes to `POST /api/act` and through
 a door the house already has, with fixed arguments. Every action that hands, changes or merges something writes one
 Rune (`hall.<kind>`). Reading a log or a report is not carved.
 
 | Row | Actions | Door |
 |---|---|---|
-| alarm · wake | acknowledge · silence 1 h / 1 day · make it a card · open the source · undo | the Runes; Plane |
+| alarm · wake | acknowledge · silence 1 h / 1 day · open the source · undo | the Runes |
 | seat | read its pane · send it a line · ask it to stop at a safe point · mention it in the council | `herdr agent read`; `bin/fleet/arm-send.sh` |
 | errand | read report · read and answer its question · steer one line · close done / failed | `eindri-send.sh`; `eindri-answer.sh`; `bin/agents/eindri-acclaim.sh <id> --terminal done|failed --line <note>` (on another seat, an ask over the arm wire) |
 | cron | its log tail · run it now | the seat door's `cron.log`; an ask to that seat |
 | PR | **merge** (merge commit or squash) · merge all green · open on GitHub · ask the heart's keeper to judge | `gh pr merge --match-head-commit`; an ask to the keeper |
-| mail | open the thread · make it a card · ask for a draft reply | Plane; `bin/agents/tell.sh arm` |
-| card | tick · move · assign · comment | Plane |
+| mail | open the thread · ask for a draft reply | `bin/agents/tell.sh arm` |
 | door · drift | probe now · ask the seat to update its pin | the probe; an ask |
 | council line | reply · mention · ask the council | his room file; the arm wire |
 
@@ -90,9 +89,8 @@ reason. The Rune names the PR, the head sha, the method, the click and every rea
 - **Plan 333's events store.** Now and Repeats read the notify Runes until it exists.
 - **A draft door in Gná.** *Draft a reply* stays an ask until Gná can hold a draft for approval.
 - **The clock's next run and exit codes.** `nornir-cron-start.sh` writes neither.
-- **The heart's env file** must name `VALASKJALF_BOARD_PLACE`, `VALASKJALF_GITHUB_REPOS`, `VALASKJALF_MERGE_LOGIN`,
-  `VALASKJALF_ROOM_SPEAKER`, `VALASKJALF_ROOM_SYNC` and `VALASKJALF_SECRETS_DOOR` (key names only; the runbook lists
-  them).
+- **The heart's env file** must name `VALASKJALF_GITHUB_REPOS`, `VALASKJALF_MERGE_LOGIN`, `VALASKJALF_ROOM_SPEAKER` and
+  `VALASKJALF_ROOM_SYNC` (key names only; the runbook lists them).
 
 ## Appended 2026-11-25 — two panels from the watchtower
 
@@ -104,3 +102,9 @@ reason. The Rune names the PR, the head sha, the method, the click and every rea
 Measured on a dev seat with the real tower and this branch's hall, both on spare loopback ports: Services `live`,
 `0 of 7 services not running · 34 more measured on their own machine`; Doors `live`, `3`, with this machine's three
 dead tunnels first, in red. No page error.
+
+## CHANGE LOG
+
+- 2026-12-11 — the board left Gimlé (plan 359): *His board* reads retired; the card row and the "make it a card"
+  actions are gone; the env file no longer needs `VALASKJALF_BOARD_PLACE` or `VALASKJALF_SECRETS_DOOR`. Was: "live on
+  the heart, down here", and "| card | tick · move · assign · comment | Plane |".

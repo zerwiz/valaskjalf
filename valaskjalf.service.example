@@ -8,6 +8,8 @@ After=network-online.target
 
 [Service]
 Type=simple
+# glibc keeps up to 8 memory pools per core for a threaded program; two are enough for a hall this size
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=%h/.config/valaskjalf/valaskjalf.env
 ExecStart=/usr/bin/python3 %h/gimle/apps/valaskjalf/server.py
 Restart=on-failure
