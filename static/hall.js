@@ -70,7 +70,17 @@
   function post(url, body) {
     return fetch(url, { method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-Valaskjalf": "1" }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) {
+        return r.status === 202 && j.job ? waitJob(j.job) : { ok: r.ok, j: j }; }); });
+  }
+  /* A click still running after 45 s is answered 202 with a job (a tunnel cuts a request silent for ~125 s); the
+     answer is asked for every two seconds until it is there. */
+  function waitJob(job) {
+    return new Promise(function (z) { setTimeout(z, 2000); }).then(function () {
+      return fetch("api/job?id=" + encodeURIComponent(job), { credentials: "same-origin", cache: "no-store" })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) {
+          return r.status === 202 ? waitJob(job) : { ok: r.ok, j: j }; }); }, function () { return waitJob(job); });
+    });
   }
   function secs(iso) { var t = Date.parse(iso); return isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 1000)); }
   function ageWords(s) {

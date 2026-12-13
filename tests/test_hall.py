@@ -435,6 +435,39 @@ class Live(Clean):
         c.request("POST", "/api/act", body='{"kind":"alarm.ack","key":"aaaaaaaaaaaa"}', headers={"Remote-User": "ada"})
         self.assertEqual(c.getresponse().status, 403, "an act needs the page's own header")
 
+    def test_a_slow_click_answers_in_time_and_its_job_carries_the_result(self):
+        """A tunnel cuts a request silent for ~125 s: a click still running after ACT_WAIT answers 202 and a job."""
+        import acts
+        port = self.serve(start=False)
+        saved_act, saved_wait = acts.act, server.ACT_WAIT
+        server.ACT_WAIT = 0.3
+        acts.act = lambda kind, doc, kick: (time.sleep(1.0), (200, {"state": "done", "said": "merged"}))[1]
+        try:
+            def req(method, path, body=None):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request(method, path, body=body, headers={"Remote-User": "ada", "X-Valaskjalf": "1",
+                                                            "Content-Type": "application/json"})
+                r = c.getresponse()
+                out = (r.status, json.loads(r.read() or b"{}"))
+                c.close()
+                return out
+            t0 = time.time()
+            st, body = req("POST", "/api/act", '{"kind":"pr.merge","number":1}')
+            self.assertEqual(st, 202, body)
+            self.assertLess(time.time() - t0, 0.9, "answered before the click ended")
+            self.assertEqual(req("GET", "/api/job?id=" + body["job"])[0], 202, "still running")
+            time.sleep(1.0)
+            self.assertEqual(req("GET", "/api/job?id=" + body["job"]), (200, {"state": "done", "said": "merged"}))
+            self.assertEqual(req("GET", "/api/job?id=nope")[0], 404)
+            acts.act = lambda kind, doc, kick: (200, {"state": "done", "said": "quick"})
+            self.assertEqual(req("POST", "/api/act", '{"kind":"alarm.ack"}'), (200, {"state": "done", "said": "quick"}))
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/job?id=" + body["job"], headers={"Remote-User": "stranger"})
+            self.assertEqual(c.getresponse().status, 403, "a job is the operator's alone")
+            c.close()
+        finally:
+            acts.act, server.ACT_WAIT = saved_act, saved_wait
+
     def test_ack_is_a_rune_and_hides_the_alarm(self):
         import wires
         now = wires.read_now()
