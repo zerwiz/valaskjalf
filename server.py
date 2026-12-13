@@ -63,6 +63,47 @@ import doors  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 MAX_LINE = 2000
+# A click runs through a door that may take minutes (a merge, a line to every seat), and a proxy in front of the hall
+# cuts a request that stays silent too long: a Cloudflare tunnel answers 524 after about 125 s. So a click is answered
+# within ACT_WAIT seconds; one still running then answers 202 with a job, which the page asks for at /api/job.
+ACT_WAIT = float(os.environ.get("VALASKJALF_ACT_WAIT_SECONDS", "45") or 45)
+JOB_KEEP = 3600.0
+_JOBS: dict = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def answer_in_time(work) -> tuple[int, dict]:
+    """Run `work()` (which answers `(code, body)`); its answer if it comes within ACT_WAIT, else 202 and a job."""
+    box: dict = {}
+    done = threading.Event()
+
+    def go() -> None:
+        try:
+            box["r"] = work()
+        except Exception as exc:  # noqa: BLE001 — a bug in a click is a named refusal, never a dead request
+            box["r"] = (500, {"state": "down", "reason": f"the action failed ({exc.__class__.__name__})"})
+        done.set()
+
+    threading.Thread(target=go, daemon=True, name="valaskjalf-click").start()
+    if done.wait(ACT_WAIT):
+        return box["r"]
+    jid = secrets.token_hex(8)
+    now = time.time()
+    with _JOBS_LOCK:
+        for k in [k for k, j in _JOBS.items() if now - j["at"] > JOB_KEEP]:
+            _JOBS.pop(k, None)
+        _JOBS[jid] = {"box": box, "done": done, "at": now}
+    return 202, {"state": "running", "job": jid, "said": "still working — the answer comes when it is done"}
+
+
+def job_answer(jid: str) -> tuple[int, dict]:
+    with _JOBS_LOCK:
+        j = _JOBS.get(jid)
+    if j is None:
+        return 404, {"state": "gone", "reason": "no such job (the hall may have restarted); look at the panel"}
+    if not j["done"].is_set():
+        return 202, {"state": "running", "job": jid}
+    return j["box"]["r"]
 
 
 def operator() -> str:
@@ -623,6 +664,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._stream()
         if path == "/api/merge-identity":
             return self._json(200, acts.merge_identity())
+        if path == "/api/job":
+            jid = self.path.split("id=", 1)[1].split("&")[0][:40] if "id=" in self.path else ""
+            code, body = job_answer(jid)
+            return self._json(code, body)
         if path == "/api/room":
             return self._json(200, room_view())
         return self._send(404, "text/plain", b"not found")
@@ -646,14 +691,14 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(doc, dict):
             return self._json(400, {"reason": "not a JSON object"})
         if self.path == "/api/act":
-            code, body = acts.act(str(doc.get("kind", "")), doc, HALL.kick)
+            code, body = answer_in_time(lambda: acts.act(str(doc.get("kind", "")), doc, HALL.kick))
             return self._json(code, body)
         text = str(doc.get("text", "")).strip()[:MAX_LINE]
         mentions = [str(m)[:40] for m in doc.get("mentions", []) if isinstance(m, str)][:12]
         reply_to = str(doc["reply_to"])[:80] if doc.get("reply_to") else None
         if not text:
             return self._json(400, {"reason": "an empty line is not a line"})
-        code, body = say(person, text, mentions, reply_to, bool(doc.get("ask")))
+        code, body = answer_in_time(lambda: say(person, text, mentions, reply_to, bool(doc.get("ask"))))
         return self._json(code, body)
 
     def _stream(self):
