@@ -686,6 +686,56 @@ class Live(Clean):
         self.assertEqual(out["counts"]["done"], 1)
         self.assertTrue(out["rows"][0]["act"]["marks"])
 
+    def test_new_mail_that_owes_nothing_still_shows_and_needs_you_agrees(self):
+        import wires
+        root = os.path.join(self.tmp, "ymir-new")
+        os.makedirs(os.path.join(root, "bin", "mail"))
+        t = {"lane": "closed", "lane_reason": "nothing-owed", "correspondent": "Dee", "messages": 1, "age_days": 0}
+        doc = {"counts": {"needs-you": 1}, "threads": [
+            dict(t, thread_key="t-new", subject="A notice", last_direction="in", last_at="2026-01-02T10:00:00Z"),
+            dict(t, thread_key="t-stale", subject="Old notice", last_direction="in", age_days=wires.MAIL_NEW_DAYS + 1),
+            {"thread_key": "t-need", "lane": "needs-you", "correspondent": "Ada", "subject": "Q", "messages": 1,
+             "age_days": 3, "last_direction": "in", "last_at": "2025-12-30T10:00:00Z"}]}
+        with open(os.path.join(root, "bin", "mail", "threads.sh"), "w") as fh:
+            fh.write("#!/usr/bin/env bash\ncat <<'JSON'\n" + json.dumps(doc) + "\nJSON\n")
+        os.environ["GIMLE_YMIR_ROOT"] = root
+        out = wires.read_mail()
+        acts_of = {r["act"]["thread"]: r["act"] for r in out["rows"]}
+        self.assertEqual(sorted(acts_of), ["t-need", "t-new"])
+        self.assertEqual(acts_of["t-new"]["lane"], "no-reply")
+        self.assertTrue(acts_of["t-new"]["inbound"])
+        self.assertEqual(out["number"], sum(1 for a in acts_of.values() if a["lane"] == "needs-you"))
+        said = doors.morning_sentence({"mail": {"id": "mail", "title": "Mail", "depth": "glance", "state": "live",
+                                                "rows": out["rows"], "number": out["number"]}}, "", 9)
+        self.assertIn("1 mail waiting on you", " ".join(c["text"] for c in said["clauses"]))
+
+    def test_check_mail_now_answers_with_what_it_found(self):
+        import acts
+        root = os.path.join(self.tmp, "ymir-pull")
+        os.makedirs(os.path.join(root, "bin", "mail"))
+        os.makedirs(os.path.join(root, "bin", "time"))
+        held = os.path.join(root, "held")
+        with open(held, "w") as fh:
+            fh.write("3")
+        with open(os.path.join(root, "bin", "mail", "threads.sh"), "w") as fh:
+            fh.write('#!/usr/bin/env bash\nprintf \'{"totals":{"messages":%s}}\\n\' "$(cat "' + held + '")"\n')
+        job = os.path.join(root, "bin", "time", "nornir-job-gna-mail.sh")
+        os.environ["GIMLE_YMIR_ROOT"] = root
+        saved, acts.rune = acts.rune, lambda *a: None
+        self.addCleanup(lambda: setattr(acts, "rune", saved))
+        for body, said in (('echo 5 > "' + held + '"', "mailbox checked — 2 new messages"),
+                           ("true", "mailbox checked — nothing new")):
+            with open(job, "w") as fh:
+                fh.write(body + "\n")
+            code, out = acts.act("mail.pull", {}, lambda *a: None)
+            self.assertEqual((code, out["said"]), (200, said))
+        with open(job, "w") as fh:
+            fh.write("exit 3\n")
+        code, out = acts.act("mail.pull", {}, lambda *a: None)
+        self.assertEqual(code, 502)
+        self.assertIn("exit 3", out["reason"])
+        self.assertFalse(acts._PULL.locked(), "a failed check never leaves the button stuck")
+
     def test_errand_close_is_the_errands_terminal_act(self):
         """Close goes through eindri-acclaim.sh --terminal, the errand's own terminal door — never seats.sh close,
         which closes a pane by its pane id."""

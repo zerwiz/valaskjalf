@@ -40,7 +40,7 @@
       panels: ["now", "repeats", "refusals"],
       intro: "What rang, what keeps ringing, and what the wards refused. Click a row to acknowledge it or silence it." },
     { id: "mail", label: "Mail", tip: "Mail — the lanes (g m)", route: "section/mail", panels: ["mail"], key: "m",
-      intro: "Your inbox, in lanes. Done closes a thread (with one line how), Read marks it read, and new mail reopens either. Check the mailbox now, or let the clock read it four times a day." },
+      intro: "Your inbox, newest first, and its lanes. Done closes a thread (with one line how), Read marks it read, and new mail reopens either. New mail arrives by itself; Check mail now reads the mailbox at once and says what it found." },
     { id: "crons", label: "Crons", tip: "Crons — every seat's clock (g c)", route: "section/crons", panels: ["crons"], key: "c",
       intro: "What each seat's clock runs. Click a clock for its log, a job to ask its seat to run it now." },
     { id: "work", label: "Work", tip: "Work — PRs, errands, drift (g w)", route: "section/work", panels: ["prs", "workers", "drift"], key: "w",
@@ -54,7 +54,7 @@
   var VISIBLE_ROWS = 4;   // what a glance panel holds whole; the rest open in the side sheet
 
   var state = { glance: null, room: null, mode: "lines", wakes: [], route: "glance", road: "connecting",
-                replyTo: null, hidden: {}, filter: "", mailLane: store.get("mailLane") || "needs-you" };
+                replyTo: null, hidden: {}, filter: "", mailLane: store.get("mailView") || "inbox" };
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -273,7 +273,7 @@
         '<div class="toolbar">' + (isMail ? '<div class="seg lanes" id="mail-lanes" role="tablist" aria-label="Mail lanes"></div>' : "") +
         '<label class="sr" for="filter">Filter these rows</label><input id="filter" class="filter" type="search" autocomplete="off" placeholder="' +
         (isMail ? "Search mail — a name, a subject" : "Filter these rows") + '  (f)" value="' + esc(state.filter) + '">' +
-        (isMail ? '<button type="button" class="ghost pull" id="mail-pull" title="Read the mailbox now (the import the clock runs four times a day)">↻ Check mail now</button>' +
+        (isMail ? '<button type="button" class="ghost pull" id="mail-pull" title="Read the mailbox now, ahead of the next timed read">↻ Check mail now</button>' +
           '<span class="fresh" id="mail-fresh"></span>' : "") + "</div>";
       $("filter").addEventListener("input", function () { state.filter = this.value; drawSection(sec, false); });
       if (isMail) $("mail-pull").addEventListener("click", pullMail);
@@ -284,25 +284,27 @@
   }
 
   /* ── the mail section: an inbox with lanes ── */
-  var LANES = [["needs-you", "Needs you"], ["waiting-on-them", "Waiting on them"], ["answered", "Answered"], ["done", "Done"], ["all", "All"]];
+  var LANES = [["inbox", "Inbox"], ["needs-you", "Needs you"], ["waiting-on-them", "Waiting on them"], ["answered", "Answered"], ["done", "Done"], ["all", "All"]];
+  function inLane(r, lane) { return lane === "all" || (lane === "inbox" ? !!r.act.inbound : r.act.lane === lane); }
   function drawMail(p) {
     var counts = p.counts || {}, lane = state.mailLane;
     var hidden = function (r) { var k = hideKey(r); return k && state.hidden[k]; };
     $("mail-lanes").innerHTML = LANES.map(function (l) {
-      var n = l[0] === "all" ? (p.rows || []).length : (p.rows || []).filter(function (r) { return r.act && r.act.lane === l[0] && !hidden(r); }).length;
+      var n = (p.rows || []).filter(function (r) { return r.act && inLane(r, l[0]) && !hidden(r); }).length;
       return '<button type="button" role="tab" data-lane="' + l[0] + '" aria-selected="' + (lane === l[0]) + '">' + esc(l[1]) +
         ' <b class="' + (l[0] === "needs-you" && n ? "hot" : "") + '">' + n + "</b></button>";
     }).join("");
     var fresh = $("mail-fresh");
-    if (fresh) { fresh.setAttribute("data-pulled", p.pulled_at || ""); fresh.textContent = state.pulling ? "checking the mailbox…" : pulledWords(p.pulled_at); }
+    if (fresh) { fresh.setAttribute("data-pulled", p.pulled_at || ""); fresh.textContent = state.pulling ? "checking the mailbox…" : state.pullSaid || pulledWords(p.pulled_at); }
     var head = '<div class="panel-head"><h2>Mail</h2><span class="chip" data-age="' + esc(p.measured_at || "") + '" data-st="' + p.state + '">' + chipText(p) + "</span></div>";
     if (p.state !== "live" && p.state !== "cached") {
       $("section-grid").innerHTML = '<article class="panel full ' + p.state + '" id="panel-mail">' + head + '<div class="reason">' + esc(p.reason) + "</div></article>";
       return;
     }
     var rows = (p.rows || []).map(function (r, i) { return { r: r, i: i }; }).filter(function (x) {
-      return x.r.act && (lane === "all" || x.r.act.lane === lane) && !hidden(x.r) && matches(x.r, state.filter);
+      return x.r.act && inLane(x.r, lane) && !hidden(x.r) && matches(x.r, state.filter);
     });
+    if (lane === "inbox" || lane === "all") rows.sort(function (a, b) { return String(b.r.act.at || "").localeCompare(String(a.r.act.at || "")); });
     var empty = state.filter ? "no thread matches “" + esc(state.filter) + "”" : lane === "needs-you" ? "Nothing needs you. The inbox is clear." : "nothing in this lane";
     $("section-grid").innerHTML = '<article class="panel full mailbox ' + p.state + '" id="panel-mail">' + head +
       (p.state === "cached" ? '<div class="reason">The door did not answer now: ' + esc(p.reason) + ". Showing its last answer.</div>" : "") +
@@ -320,11 +322,17 @@
       '<span class="sent">' + esc(age) + "</span>" + quickHTML(r, "mail", i) + "</li>";
   }
   function pullMail() {
-    state.pulling = true; var f = $("mail-fresh"); if (f) f.textContent = "checking the mailbox…";
+    if (state.pulling) return;
+    state.pulling = true; state.pullSaid = ""; var f = $("mail-fresh"); if (f) f.textContent = "checking the mailbox…";
+    function done(words, tone) {
+      state.pulling = false; state.pullSaid = words; toast(words, tone);
+      var f = $("mail-fresh"); if (f) f.textContent = words;
+      setTimeout(function () { if (state.pullSaid === words) state.pullSaid = ""; }, 60000);   // then the age again
+      loadGlance();
+    }
     post("api/act", { kind: "mail.pull" }).then(function (res) {
-      toast(res.ok ? res.j.said : "Not checked — " + (res.j.reason || "the hall refused"), res.ok ? "" : "red");
-      setTimeout(function () { state.pulling = false; var g = state.glance; if (g && g.panels.mail && $("mail-fresh")) $("mail-fresh").textContent = pulledWords(g.panels.mail.pulled_at); }, res.ok ? 90000 : 0);
-    });
+      done(res.ok ? res.j.said : "Not checked — " + (res.j.reason || "the hall refused"), res.ok ? "" : "red");
+    }).catch(function () { done("Not checked — the hall did not answer", "red"); });
   }
   /* patch one panel where it is drawn, without redrawing the page */
   function patchPanel(view) {
@@ -333,7 +341,6 @@
     if (view.id === "mail") {
       var t = Date.parse(view.measured_at || "");
       Object.keys(state.hidden).forEach(function (k) { if (k.indexOf("mail:") === 0 && t >= state.hidden[k] - 1000) delete state.hidden[k]; });
-      if (view.pulled_at && state.pulling && secs(view.pulled_at) < 120) state.pulling = false;
     }
     var sec = SECTIONS.filter(function (s) { return s.route === state.route; })[0];
     if (sec && (sec.panels || []).indexOf(view.id) >= 0) { drawSection(sec, false); drawMeta(); drawCounts(); return; }
@@ -347,7 +354,7 @@
     drawMeta(); drawCounts();
   }
   function tickAges() {
-    document.querySelectorAll("[data-pulled]").forEach(function (c) { if (!(state.pulling && c.id === "mail-fresh")) c.textContent = pulledWords(c.getAttribute("data-pulled")); });
+    document.querySelectorAll("[data-pulled]").forEach(function (c) { if (!((state.pulling || state.pullSaid) && c.id === "mail-fresh")) c.textContent = pulledWords(c.getAttribute("data-pulled")); });
     document.querySelectorAll(".chip[data-age]").forEach(function (c) {
       var st = c.getAttribute("data-st"); var iso = c.getAttribute("data-age");
       if (st === "live") c.textContent = "live · " + ageWords(secs(iso));
@@ -754,9 +761,16 @@
   var es = null;
   function connect() {
     if (!window.EventSource) { state.road = "poll"; return; }
+    if (es) es.close();
     es = new EventSource("api/stream?topics=glance,room");
     es.addEventListener("open", function () { state.road = "stream"; drawMeta(); });
-    es.addEventListener("error", function () { state.road = "poll"; drawMeta(); });   // the browser retries on its own
+    var mine = es;
+    es.addEventListener("error", function () {
+      state.road = "poll"; drawMeta();
+      // The browser retries a dropped line itself, but gives up for good on a refused one (a gateway mid-restart, a
+      // sign-in that ran out): then the hall opens a new one, or the page polls until it is closed.
+      if (mine.readyState === 2) setTimeout(function () { if (es === mine) connect(); }, 5000);
+    });
     es.addEventListener("glance", function (e) { state.road = "stream"; state.glance = JSON.parse(e.data); drawGlance(); if (state.route === "room") drawChips(); });
     es.addEventListener("panel", function (e) { patchPanel(JSON.parse(e.data)); });
     es.addEventListener("measured", function (e) {
@@ -868,7 +882,7 @@
     var t = e.target.closest ? e.target : e.target.parentNode;
     if (t.closest("a.q")) return;                                    // a link on the row opens itself, not the sheet
     var q = t.closest("[data-q]"); if (q) { e.stopPropagation(); quick(q.getAttribute("data-qp"), +q.getAttribute("data-qi"), +q.getAttribute("data-q")); return; }
-    var lane = t.closest("[data-lane]"); if (lane) { state.mailLane = lane.getAttribute("data-lane"); store.set("mailLane", state.mailLane); var ms = SECTIONS.filter(function (s) { return s.id === "mail"; })[0]; drawSection(ms, false); return; }
+    var lane = t.closest("[data-lane]"); if (lane) { state.mailLane = lane.getAttribute("data-lane"); store.set("mailView", state.mailLane); var ms = SECTIONS.filter(function (s) { return s.id === "mail"; })[0]; drawSection(ms, false); return; }
     var pal = t.closest("[data-pal]"); if (pal) { palPick(+pal.getAttribute("data-pal")); return; }
     var green = t.closest("[data-green]"); if (green) { mergeGreen(); return; }
     var more = t.closest("[data-panel]"); if (more) { openPanel(more.getAttribute("data-panel")); return; }
@@ -926,6 +940,8 @@
   route();
   loadGlance().then(function () { syncWakes(); fitKeyboard(); });
   connect();
+  // A phone that slept holds a dead line that still looks open: back in view, open a fresh one.
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") connect(); });
   setInterval(function () { if (state.road !== "stream") loadGlance(); }, 15000);          // the fallback, only while the stream is shut
   setInterval(function () { if (state.road !== "stream" && state.route === "room") loadRoom(); }, 20000);
   setInterval(tickAges, 1000);

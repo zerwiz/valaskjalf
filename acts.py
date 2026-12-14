@@ -515,30 +515,39 @@ def mail_unread(body, kick):
     return {"said": "marked unread again"}
 
 
-_PULL = {"running": False, "at": 0.0}
+_PULL = threading.Lock()
+
+
+def _messages_held() -> int | None:
+    """How many messages the mail store holds, asked of the threads door; None when it will not say."""
+    try:
+        out = run(["bash", door("mail", "threads.sh"), "--json"], timeout=60)
+        return int(json.loads(out.strip().splitlines()[-1])["totals"]["messages"])
+    except (Refused, DoorError, ValueError, KeyError, IndexError, TypeError):
+        return None
 
 
 def mail_pull(body, kick):
-    """Check the mailbox now: the same job the clock runs four times a day, out of turn. It runs in the background;
-    the mail panel redraws when the store changes (the watcher sees it) and once more when the job ends."""
+    """Check the mailbox now: the clock's own job, out of turn, and the click is answered with what it found. A long
+    run is answered as a job (the hall's own road for a slow click), so nothing spins without an end."""
     job = door("time", "nornir-job-gna-mail.sh")
-    if _PULL["running"]:
+    if not _PULL.acquire(blocking=False):
         return {"said": "already checking the mailbox — the panel redraws when it is done"}
-    _PULL.update(running=True, at=time.time())
-
-    def go():
+    try:
+        rune("mail-pull", "checked the mailbox now (the import job, out of turn)")
+        before = _messages_held()
         try:
-            subprocess.run(["bash", job], capture_output=True, text=True, timeout=300,
-                           stdin=subprocess.DEVNULL, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            run(["bash", job], timeout=240)
         finally:
-            _PULL["running"] = False
             kick("mail")
-
-    threading.Thread(target=go, daemon=True, name="valaskjalf-mail-pull").start()
-    rune("mail-pull", "checked the mailbox now (the import job, out of turn)")
-    return {"said": "checking the mailbox now — new mail lands in a minute or two"}
+        after = _messages_held()
+    finally:
+        _PULL.release()
+    if before is None or after is None:
+        return {"said": "mailbox checked — the count of new messages could not be read"}
+    new = max(0, after - before)
+    return {"said": f"mailbox checked — {new} new message{'s' if new != 1 else ''}" if new
+            else "mailbox checked — nothing new"}
 
 
 def mail_draft(body, kick):
@@ -573,6 +582,7 @@ ACTS = {
 }
 
 READS = {"seat.road", "seat.read", "errand.report", "errand.question", "cron.tail"}
+OWN_LOCK = {"mail.pull"}   # a slow mailbox never makes every other click wait behind it
 _ONE = threading.Lock()   # one act at a time: two clicks never race through the same door
 
 
@@ -581,7 +591,7 @@ def act(kind: str, body: dict, kick) -> tuple[int, dict]:
     if not fn:
         return 404, {"state": "refused", "reason": "no such action"}
     import contextlib
-    with (contextlib.nullcontext() if kind in READS else _ONE):
+    with (contextlib.nullcontext() if kind in READS | OWN_LOCK else _ONE):
         try:
             out = fn(body, kick)
         except Refused as exc:

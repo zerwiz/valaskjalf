@@ -449,7 +449,8 @@ def _pulled() -> dict:
         return {}
 
 
-MAIL_LANES = {"needs-you": 0, "waiting-on-them": 1, "answered": 2, "done": 3}
+MAIL_LANES = {"needs-you": 0, "no-reply": 1, "waiting-on-them": 2, "answered": 3, "done": 4}
+MAIL_NEW_DAYS = 14       # an incoming letter that asks nothing still shows in the Inbox this long
 MAIL_DONE_DAYS = 30      # a thread marked done stays in the Done lane this long, so it can be undone
 
 
@@ -471,9 +472,14 @@ def read_mail() -> dict:
         lane = t.get("lane")
         if lane == "closed" and t.get("lane_reason") == "done" and (t.get("age_days") or 0) <= MAIL_DONE_DAYS:
             lane = "done"
+        elif (lane == "closed" and t.get("lane_reason") == "nothing-owed" and t.get("last_direction") == "in"
+              and (t.get("age_days") or 0) <= MAIL_NEW_DAYS):
+            lane = "no-reply"       # it owes no answer, but it arrived: hiding it read as "no new mail"
         if lane in MAIL_LANES:
             threads.append(dict(t, lane=lane))
     counts["done"] = sum(1 for t in threads if t["lane"] == "done")
+    counts["no-reply"] = sum(1 for t in threads if t["lane"] == "no-reply")
+    threads.sort(key=lambda t: str(t.get("last_at") or ""), reverse=True)     # newest first inside a lane
     threads.sort(key=lambda t: (MAIL_LANES[t["lane"]], -(t.get("unanswered_days") or 0) if t["lane"] == "needs-you"
                                 else (t.get("age_days") or 0)))
     rows = []
@@ -494,7 +500,8 @@ def read_mail() -> dict:
                              "who": who, "subject": subject, "age_days": age, "unread": bool(t.get("unread")),
                              "messages": t.get("messages", 0), "handled": handled,
                              "how": redact(t.get("done_how") or "")[:120] if lane == "done" else "",
-                             "marks": marks}})
+                             "inbound": lane != "done" and (lane == "needs-you" or t.get("last_direction") == "in"),
+                             "at": str(t.get("last_at") or ""), "marks": marks}})
     return dict({"number": counts.get("needs-you", 0),
                  "unit": f"need you · {counts.get('waiting-on-them', 0)} waiting on them · "
                          f"{counts.get('answered', 0)} answered",
