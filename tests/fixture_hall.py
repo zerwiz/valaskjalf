@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """fixture_hall.py — a whole hall of invented names, for screenshots that may be published.
 
-    python3 tests/fixture_hall.py <dir>      # writes <dir>, prints the env lines to raise the hall on it
+    python3 tests/fixture_hall.py <dir>                 # writes <dir>, prints the env lines to raise the hall on it
+    python3 tests/fixture_hall.py <dir> --serve <port>  # writes <dir> and serves the hall on it (loopback)
 
 The real hall carries machine names, people, mail subjects and the council's lines; a screenshot of it must never
 reach a public pull request. This writes a fixture home (a room, a wake queue) and one JSON door per panel, all with
@@ -23,7 +24,7 @@ def iso(ago: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - ago))
 
 
-def main(out: str) -> int:
+def main(out: str, port: str = "") -> int:
     home = os.path.join(out, "home")
     room = os.path.join(home, "hodd", "rooms", "the-fleet")
     doors_dir = os.path.join(out, "doors")
@@ -116,7 +117,8 @@ def main(out: str) -> int:
     for rel, body in ((("records", "runes-append.sh"),
                        f'#!/bin/sh\nprintf \'{{"actor":"%s","event":"%s","message":"%s"}}\\n\' "$1" "$2" "$4" '
                        f'>> "{home}/hodd/memory/runes_audit.md"\n'),
-                      (("fleet", "arm-send.sh"), '#!/bin/sh\necho "fixture: handed to $1"\n')):
+                      (("fleet", "arm-send.sh"), '#!/bin/sh\necho "fixture: handed to $1"\n'),
+                      (("records", "report-problem.sh"), '#!/bin/sh\necho "filed P-0001"\necho "arm woken on this machine"\n')):
         path = os.path.join(runtime, "bin", *rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
@@ -133,13 +135,20 @@ def main(out: str) -> int:
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(doc, fh)
         env[f"VALASKJALF_DOOR_{pid.upper()}"] = f"cat {path}"
+    if port:
+        os.environ.update(env)
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import server
+        return server.main(["--port", port, "--bind", "127.0.0.1"])
     for k, v in env.items():
         print(f"{k}={v}")
     return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("usage: fixture_hall.py <dir>", file=sys.stderr)
+    args = sys.argv[1:]
+    serve = args[2] if len(args) == 3 and args[1] == "--serve" else ""
+    if not (len(args) == 1 or serve):
+        print("usage: fixture_hall.py <dir> [--serve <port>]", file=sys.stderr)
         sys.exit(2)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(args[0], serve))

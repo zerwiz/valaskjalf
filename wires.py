@@ -265,7 +265,8 @@ def muted(rows: list[dict] | None = None, now: float | None = None) -> dict:
         ev = r.get("event", "")
         if ev not in ("hall.ack", "hall.silence", "hall.unack"):
             continue
-        kv = dict(re.findall(r"(\w+)=(\S+)", str(r.get("message", ""))))
+        # only the part before the first " · " is the act; what follows is his words and names no key
+        kv = dict(re.findall(r"(\w+)=(\S+)", str(r.get("message", "")).split(" · ")[0]))
         k = kv.get("key")
         if not k:
             continue
@@ -304,25 +305,91 @@ def notify_rows(rows: list[dict], *, pr_notices: bool = False) -> list[dict]:
     return out
 
 
+URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+SHORT_PR = re.compile(r"\b([\w-]+/[\w.-]+)#(\d{1,6})\b")
+
+
+def pr_url(text: str) -> str:
+    """The pull request a line names, as an address he can open: a full URL, or owner/repo#n."""
+    m = URL.search(text)
+    if m:
+        return m.group(0)
+    m = SHORT_PR.search(text)
+    return f"https://github.com/{m.group(1)}/pull/{m.group(2)}" if m else ""
+
+
+def grouped_alarms() -> dict | None:
+    """The runtime's alarm door (bin/ward/alarms.py): one line per kind per machine. None when the runtime has no
+    such door yet, or it did not answer; Now then lists every alarm on its own, as before."""
+    root = doors.ymir_root()
+    path = os.path.join(root, "bin", "ward", "alarms.py") if root else ""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        doc = json.loads(doors.run_door(["python3", path, "list", "--json"], timeout=30))
+    except (DoorError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and isinstance(doc.get("groups"), list) else None
+
+
+def group_row(g: dict, members: list, now: float) -> dict:
+    latest = members[0]
+    level = g.get("level", "HIGH")
+    text = latest["text"] if len(members) == 1 else f"{g['machine']} · {g['kind']} ×{len(members)} — {latest['text']}"
+    meta = f"{level} · {latest.get('actor', '')} · {age_words(now - latest['epoch'])} ago"
+    if len(members) > 1:
+        meta = f"{len(members)} alarms in one line · {meta}"
+    return {"text": redact(text)[:200], "meta": meta, "tone": "bronze" if level == "CRITICAL" else "amber",
+            "act": {"type": "alarm", "key": latest["key"], "keys": [m["key"] for m in members][:200], "level": level,
+                    "actor": latest.get("actor", ""), "source": "runes", "at": latest["epoch"],
+                    "machine": g.get("machine", ""), "count": len(members), "url": pr_url(latest["text"]),
+                    "members": [redact(m["text"])[:240] for m in members][:60]}}
+
+
+def alarm_rows(rows: list, gone: dict, now: float) -> tuple[list, list, int]:
+    """(loud rows, quiet rows, how many alarms the loud rows stand for)."""
+    doc = grouped_alarms()
+    if doc is None:
+        groups = []
+        seen = set()
+        window = float(os.environ.get("VALASKJALF_NOW_HOURS", "24")) * 3600
+        for a in sorted(notify_rows(rows), key=lambda a: -a["epoch"]):
+            if a["level"] not in LOUD or now - a["epoch"] > window or a["key"] in gone or a["key"] in seen:
+                continue
+            seen.add(a["key"])
+            groups.append({"machine": "", "kind": "", "level": a["level"], "members": [a]})
+        low = []
+    else:
+        groups, low = doc["groups"], doc.get("low") or []
+    loud, quiet, count = [], [], 0
+    for g in groups:
+        members = [m for m in g["members"] if m["key"] not in gone]
+        live = [m for m in members if not off_by_him(text=m["text"])]
+        for m in members:
+            if m in live:
+                continue
+            hit = off_by_him(text=m["text"])
+            row = group_row(g, [m], now)          # about a service he switched off: shown, quiet, never counted
+            row.update(tone="", state="off", meta=f"{row['meta']} · {off_words(hit)}")
+            quiet.append(row)
+        if live:
+            loud.append(group_row(g, live, now))
+            count += len(live)
+    for g in low:
+        members = [m for m in g["members"] if m["key"] not in gone]
+        if members:
+            row = group_row(g, members, now)
+            row.update(tone="", meta=f"low: idle-burn under a few percent of a core, not counted · {row['meta']}")
+            quiet.append(row)
+    return loud, quiet, count
+
+
 def read_now() -> dict:
     """Unacknowledged HIGH and CRITICAL alarms of the last 24 h, then the wake queue (plan 334's Now)."""
     rows, now = runes(), time.time()
     gone = muted(rows, now)
     window = float(os.environ.get("VALASKJALF_NOW_HOURS", "24")) * 3600
-    seen, alarms, off = set(), [], []
-    for a in sorted(notify_rows(rows), key=lambda a: -a["epoch"]):
-        if a["level"] not in LOUD or now - a["epoch"] > window or a["key"] in gone or a["key"] in seen:
-            continue
-        seen.add(a["key"])
-        row = {"text": redact(a["text"])[:200], "meta": f"{a['level']} · {a['actor']} · "
-               f"{age_words(now - a['epoch'])} ago", "tone": "bronze" if a["level"] == "CRITICAL" else "amber",
-               "act": {"type": "alarm", "key": a["key"], "level": a["level"], "actor": a["actor"],
-                       "source": "runes", "at": a["epoch"]}}
-        hit = off_by_him(text=a["text"])
-        if hit:                                  # about a service he switched off: shown, quiet, never counted
-            off.append(dict(row, tone="", state="off", meta=f"{row['meta']} · {off_words(hit)}"))
-        else:
-            alarms.append(row)
+    alarms, off, count = alarm_rows(rows, gone, now)
     try:
         wakes = doors.read_now()["rows"]
     except DoorError as exc:
@@ -332,11 +399,15 @@ def read_now() -> dict:
     acked = sum(1 for v in gone.values() if v["how"] == "ack")
     pr_news = sum(1 for a in notify_rows(rows, pr_notices=True)
                   if a["level"] in LOUD and now - a["epoch"] <= window and is_pr_notice(a["text"]))
-    return {"number": len(alarms), "unit": f"loud alarms unacknowledged · {len(wakes)} wakes waiting"
-                                           + (f" · {len(off)} about what you switched off" if off else ""),
+    switched = sum(1 for r in off if r.get("state") == "off")
+    return {"number": len(alarms), "unit": "loud alarm lines unacknowledged"
+                                           + (f" ({count} alarms)" if count != len(alarms) else "")
+                                           + f" · {len(wakes)} wakes waiting"
+                                           + (f" · {switched} about what you switched off" if switched else "")
+                                           + (f" · {len(off) - switched} low" if len(off) > switched else ""),
             "rows": alarms + [w for w in wakes if w["act"]["key"] not in gone] + off,
-            "note": "the events store (plan 333) is not written yet: Now reads the notify Runes (HIGH · CRITICAL, "
-                    f"24 h) and the wake queue; {acked} acknowledged here, {len(gone) - acked} silenced; "
+            "note": "one line per kind per machine (bin/ward/alarms.py); every alarm is inside its line. Reads "
+                    f"the notify Runes (HIGH · CRITICAL, 24 h) and the wake queue; {acked} acknowledged here, {len(gone) - acked} silenced; "
                     f"{pr_news} pull-request notices are left to the Work panel, which shows the PRs themselves"}
 
 
@@ -374,21 +445,50 @@ def read_repeats() -> dict:
 def read_refusals() -> dict:
     """What the wards said no to in 24 h: `gate-refused` Runes, and notify lines that report a refusal."""
     rows, now = runes(), time.time()
-    out = []
+    gone = muted(rows, now)
+    out, seen = [], {}
     for r in sorted(rows, key=lambda r: -r["epoch"]):
         if now - r["epoch"] > 86400:
             continue
         msg, ev = str(r.get("message", "")), str(r.get("event", ""))
         if ev.endswith("refused") or ev == "gate-refused" or (ev == "notify" and re.search(r"\brefus", msg, re.I)):
-            out.append({"text": redact(msg)[:180], "meta": f"{ev} · {r.get('actor', '')} · {age_words(now - r['epoch'])} ago",
-                        "tone": "red" if ev == "gate-refused" else "",
-                        "act": {"type": "alarm", "key": alarm_key(f"{r.get('actor', '')} {msg}"),
-                                "actor": str(r.get("actor", "")), "source": "runes", "at": r["epoch"]}})
-    return {"number": len(out), "unit": "refused in 24 h", "rows": out,
+            key = alarm_key(f"{r.get('actor', '')} {msg}")
+            if key in gone:
+                continue
+            if key in seen:
+                seen[key]["n"] += 1
+                continue
+            row = {"text": redact(msg)[:180], "meta": f"{ev} · {r.get('actor', '')} · {age_words(now - r['epoch'])} ago",
+                   "tone": "red" if ev == "gate-refused" else "", "n": 1,
+                   "act": {"type": "alarm", "key": key, "actor": str(r.get("actor", "")), "source": "runes",
+                           "at": r["epoch"], "url": pr_url(msg)}}
+            seen[key] = row
+            out.append(row)
+    total = 0
+    for row in out:
+        total += row["n"]
+        if row["n"] > 1:
+            row["meta"] += f" · ×{row['n']}"
+    return {"number": len(out), "unit": "kinds of refusal in 24 h" + (f" ({total} lines)" if total != len(out) else ""),
+            "rows": out,
             "note": "read from the Runes: gate-refused, and notify lines that say refused"}
 
 
 # ── mail: Gná's lanes ────────────────────────────────────────────────────────────────────────────────
+def leftover_rows(rows: list) -> list:
+    """The stale and released claims as one line per seat, every key inside it."""
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["act"]["seat"], []).append(r)
+    out = []
+    for seat, group in by.items():
+        out.append({"text": f"{len(group)} stale claim{'s' if len(group) != 1 else ''} left on {seat}",
+                    "meta": "stale or released · offered, never stolen · tap for the list", "tone": "amber",
+                    "act": {"type": "leftovers", "seat": seat, "count": len(group),
+                            "members": [r["text"] for r in group][:200]}})
+    return sorted(out, key=lambda r: -r["act"]["count"])
+
+
 def read_work() -> dict:
     root = doors.ymir_root()
     if not root:
@@ -417,7 +517,7 @@ def read_work() -> dict:
     left = len(rows) - held
     return {"number": held,
             "unit": "claims held now" + (f" · {left} stale left behind" if left else ""),
-            "rows": rows,
+            "rows": rows[:held] + leftover_rows(rows[held:]),
             "note": "one claim per task, shared by the fleet (plan 343.12); a stale claim is offered, never stolen"}
 
 

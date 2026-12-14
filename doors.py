@@ -855,19 +855,45 @@ class Board:
             good, fail, ok = self.good.get(pid), self.fail.get(pid), self.last_ok.get(pid)
         base = {"id": pid, "title": meta["title"], "depth": meta["depth"]}
         if ok and good:
-            return dict(base, state="live", **_shape(good, now), road=good.get("road") or "local")
+            return _put_away(pid, dict(base, state="live", **_shape(good, now), road=good.get("road") or "local"))
         if fail and fail["state"] == "unconfigured":
             return dict(base, state="unconfigured", reason=fail["reason"], number=None, rows=[], total=0,
                         road="skip — unconfigured")
         if good:
             why = fail["reason"] if fail else "not read yet since the hall started"
-            return dict(base, state="cached", reason=why, **_shape(good, now),
-                        road=(good.get("road") or "local") + " · cache")
+            return _put_away(pid, dict(base, state="cached", reason=why, **_shape(good, now),
+                                       road=(good.get("road") or "local") + " · cache"))
         if fail:
             return dict(base, state="down", reason=fail["reason"], number=None, rows=[], total=0,
                         road="skip — down")
         return dict(base, state="down", reason="not read yet — the first reading is on its way", number=None,
                     rows=[], total=0, road="skip — waiting")
+
+
+def _put_away(pid: str, view: dict) -> dict:
+    """Give every row a `ref` (its words, numbers taken out) and leave out the rows he acknowledged or silenced
+    (the same Runes the alarms use). Mail has its own Done; the alarm panels already leave their muted keys out."""
+    if pid == "mail":
+        return view
+    import wires
+    try:
+        gone = wires.muted()
+    except DoorError:
+        gone = {}
+    keep, hidden, counted = [], 0, 0
+    for r in view["rows"]:
+        r = dict(r, ref=wires.alarm_key(f"row {pid} {r.get('text', '')}"))
+        if r["ref"] in gone:
+            hidden += 1
+            counted += 1 if r.get("tone") in ("red", "amber", "bronze") else 0
+            continue
+        keep.append(r)
+    view["rows"] = keep
+    if hidden:
+        if isinstance(view.get("number"), int):
+            view["number"] = max(0, view["number"] - counted)
+        view["unit"] = f"{view.get('unit', '')} · {hidden} put away by you"
+    return view
 
 
 def _shape(good: dict, now: float) -> dict:

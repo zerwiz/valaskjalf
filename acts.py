@@ -162,30 +162,99 @@ def keeper() -> str:
 
 
 # ── alarms ───────────────────────────────────────────────────────────────────────────────────────────
+def keys_of(body: dict) -> list:
+    """One key, or every key a grouped line stands for (at most 200)."""
+    many = body.get("keys")
+    if isinstance(many, list) and many:
+        keys = [str(k) for k in many[:200]]
+        if not all(KEY.match(k) for k in keys):
+            raise Refused("the alarm's key is missing or not in its shape")
+        return keys
+    return [want(body, "key", KEY, "the alarm's key")]
+
+
+def _redraw(kick) -> None:
+    kick(*doors.PANELS)
+
+
+def _undo(keys: list) -> dict:
+    return {"kind": "alarm.unack", "key": keys[0], "keys": keys}
+
+
 def alarm_ack(body, kick):
-    k = want(body, "key", KEY, "the alarm's key")
-    if not rune("ack", f"key={k} acknowledged · {redact(body.get('text', ''))[:200]}"):
-        raise Refused("the Runes ledger did not take the acknowledgement", "down", 502)
-    kick("now", "repeats")
-    return {"said": "acknowledged — it leaves Now; the Rune is the record", "undo": {"kind": "alarm.unack", "key": k}}
+    keys = keys_of(body)
+    for k in keys:
+        if not rune("ack", f"key={k} acknowledged · {redact(body.get('text', ''))[:200]}"):
+            raise Refused("the Runes ledger did not take the acknowledgement", "down", 502)
+    _redraw(kick)
+    n = f"{len(keys)} alarms " if len(keys) > 1 else ""
+    return {"said": f"{n}acknowledged — put away; the Rune is the record", "undo": _undo(keys)}
 
 
 def alarm_silence(body, kick):
-    k = want(body, "key", KEY, "the alarm's key")
+    keys = keys_of(body)
     hours = 24 if str(body.get("hours")) == "24" else 1
     until = time.time() + hours * 3600
-    if not rune("silence", f"key={k} until={int(until)} silenced {hours} h · {redact(body.get('text', ''))[:200]}"):
-        raise Refused("the Runes ledger did not take the silence", "down", 502)
-    kick("now", "repeats")
-    return {"said": f"silenced for {'a day' if hours == 24 else 'an hour'}", "undo": {"kind": "alarm.unack", "key": k}}
+    why = " ".join(str(body.get("why") or body.get("reason") or "").split())[:200]
+    said = f" · why: {redact(why)}" if why else ""
+    for k in keys:
+        if not rune("silence", f"key={k} until={int(until)} silenced {hours} h{said} · "
+                               f"{redact(body.get('text', ''))[:200]}"):
+            raise Refused("the Runes ledger did not take the silence", "down", 502)
+    _redraw(kick)
+    return {"said": f"silenced for {'a day' if hours == 24 else 'an hour'}" + (f" — {why}" if why else ""),
+            "undo": _undo(keys)}
 
 
 def alarm_unack(body, kick):
-    k = want(body, "key", KEY, "the alarm's key")
-    if not rune("unack", f"key={k} undone"):
-        raise Refused("the Runes ledger did not take the undo", "down", 502)
-    kick("now", "repeats")
-    return {"said": "undone — it rings in Now again"}
+    keys = keys_of(body)
+    for k in keys:
+        if not rune("unack", f"key={k} undone"):
+            raise Refused("the Runes ledger did not take the undo", "down", 502)
+    _redraw(kick)
+    return {"said": "undone — back where it was"}
+
+
+# ── reports: the problem register's one door, and a wake ─────────────────────────────────────────────
+def _report(page: str, text: str, machine: str = "") -> str:
+    """bin/records/report-problem.sh: one register row and a wake to the arm holder. → what happened, said."""
+    argv = ["bash", door("records", "report-problem.sh"), "--page", page, "--text", text,
+            "--who", operator_name() or "the operator"]
+    if machine and MACHINE.match(machine):
+        argv += ["--where", machine]
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused("report-problem.sh did not answer", "down", 504) from None
+    filed = re.search(r"filed (P-\d+)", p.stdout)
+    if not filed or p.returncode not in (0, 4):
+        tail = redact((p.stderr or p.stdout or "").strip())[-200:]
+        raise Refused(f"not filed: {tail or 'the register door refused'}", "down", 502)
+    woke = "the arm holder is woken" if p.returncode == 0 else "no arm could be woken: it waits in the register"
+    return f"filed {filed.group(1)} — {woke}"
+
+
+def problem_report(body, kick):
+    page = " ".join(str(body.get("page", "") or "").split())[:60] or "Valaskjálf"
+    said = _report(page, redact(text_of(body, 900)))
+    rune("problem", f"reported a problem from {page}: {said}")
+    return {"said": said}
+
+
+def alarm_mend(body, kick):
+    """Hand one row to an agent: it becomes a register row, and the line is put away for a day."""
+    subject = redact(text_of({"text": body.get("subject")}, 600))
+    said = _report("Valaskjálf mend", f"let an agent mend: {subject}", str(body.get("machine", "")))
+    keys = keys_of(body) if body.get("key") or body.get("keys") else []
+    until = int(time.time() + 24 * 3600)
+    for k in keys:
+        rune("silence", f"key={k} until={until} silenced 24 h · handed to an agent ({said.split()[1]})")
+    rune("mend", f"{said}: {subject[:200]}")
+    _redraw(kick)
+    out = {"said": said + ("; put away for a day" if keys else "")}
+    if keys:
+        out["undo"] = _undo(keys)
+    return out
 
 
 # ── seats ────────────────────────────────────────────────────────────────────────────────────────────
@@ -560,7 +629,8 @@ def door_probe(body, kick):
 
 
 ACTS = {
-    "alarm.ack": alarm_ack, "alarm.silence": alarm_silence, "alarm.unack": alarm_unack,
+    "alarm.ack": alarm_ack, "alarm.silence": alarm_silence, "alarm.unack": alarm_unack, "alarm.mend": alarm_mend,
+    "problem.report": problem_report,
     "seat.road": seat_road, "seat.read": seat_read, "seat.tell": seat_tell, "seat.stop": seat_stop,
     "errand.report": errand_report, "errand.question": errand_question, "errand.steer": errand_steer,
     "errand.answer": errand_answer, "errand.close": errand_close,
