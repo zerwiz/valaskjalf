@@ -23,6 +23,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -40,10 +41,27 @@ _SECRETS: dict = {"at": 0.0, "keys": {}}
 ALLOWED_SECRETS: tuple = ()   # the board's two keys left with the board (Gimlé plan 359, 2026-12-11)
 
 
+def _door_lines(line: str) -> str:
+    """The door's `KEY=value` lines. The vault's `hodd.sh emit` prints no value: it writes them only to a private
+    file named with `--out` (Ymir P-0105), read here and removed at once. A door that is not an `emit`, or an older
+    one that still prints, is read from its output."""
+    argv = shlex.split(line)
+    if "emit" not in argv:
+        return doors.run_door(argv, timeout=30)
+    with tempfile.TemporaryDirectory(prefix="valaskjalf-door-") as tmp:
+        out = os.path.join(tmp, "env")
+        printed = doors.run_door(argv + ["--out", out], timeout=30)
+        try:
+            with open(out, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return printed
+
+
 def secret(name: str) -> str:
     """A secret by NAME: the environment first, else the declared secrets door (VALASKJALF_SECRETS_DOOR, e.g. the
     vault, through `hodd.sh emit`), read at most every 10 min and kept in memory only. Only the keys in
-    ALLOWED_SECRETS are kept; every other line the door prints is dropped on the floor."""
+    ALLOWED_SECRETS are kept; every other line the door gives is dropped on the floor."""
     if os.environ.get(name, "").strip():
         return os.environ[name].strip()
     line = os.environ.get("VALASKJALF_SECRETS_DOOR", "").strip()
@@ -52,7 +70,7 @@ def secret(name: str) -> str:
     if time.time() - _SECRETS["at"] > 600:
         keys = {}
         try:
-            out = doors.run_door(shlex.split(line), timeout=30)
+            out = _door_lines(line)
             for raw in out.splitlines():
                 m = re.match(r"^\s*(?:export\s+)?([A-Z0-9_]+)=(.*)$", raw)
                 if m and m.group(1) in ALLOWED_SECRETS:
