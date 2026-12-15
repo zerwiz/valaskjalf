@@ -165,7 +165,7 @@ Every value comes from the environment. Nothing private is written in this repos
 | `VALASKJALF_GITHUB_REPOS` | (none) | `owner/name,…` whose open PRs the hall shows |
 | `VALASKJALF_MERGE_LOGIN` | (none) | his GitHub login; with it unset, or `gh` signed in as anyone else, nothing merges |
 | `VALASKJALF_KEEPER_MACHINE` | the host with role `heart` in the fleet registry | where *judge this PR* is asked |
-| `VALASKJALF_SECRETS_DOOR` | (none) | a command printing `KEY=value` lines (the vault's emit); no key is kept since the board left (Gimlé plan 359), so nothing reads it now |
+| `VALASKJALF_SECRETS_DOOR` | (none) | the vault's `emit` (called with `--out <private file>`), or a command printing `KEY=value` lines; no key is kept since the board left (Gimlé plan 359), so nothing reads it now |
 | `VALASKJALF_REST_SECONDS` · `VALASKJALF_HERE_SECONDS` | `300` · `10` | the clock with no page open; how often a status change may re-read this seat |
 | `VEXA_URL` · `VEXA_ADMIN_KEY` | (none) | Vexa on this server (loopback only) and its key |
 | `VALASKJALF_WATCH_SECONDS` · `VALASKJALF_KEEPALIVE_SECONDS` | `2` · `15` | how often the records are checked while a page is open; the stream's keep-alive |
