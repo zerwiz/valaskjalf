@@ -1,0 +1,17 @@
+/* report-problem.css — the button and its box. Colours come from the app's own variables when it has them. */
+.rp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;min-width:44px;padding:0 10px;flex:none;border:1px solid var(--line-2,#555);border-radius:8px;background:var(--bg-1,#1b1b1b);color:var(--bone,#eee);font:12px/1 var(--f-mono,monospace);cursor:pointer}
+.rp-btn:hover,.rp-btn:focus-visible{border-color:var(--bronze,#c9974f)}
+.rp-float{position:fixed;right:0;top:56%;z-index:55;border-right:0;border-radius:8px 0 0 8px;opacity:.85}
+.rp-float .rp-label{display:none}
+.rp-scrim{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.6)}
+.rp-box{position:fixed;left:50%;top:10vh;transform:translateX(-50%);z-index:95;width:min(480px,calc(100vw - 24px));box-sizing:border-box;padding:16px;border:1px solid var(--bronze-deep,#8a6a38);border-radius:12px;background:var(--bg-1,#1b1b1b);color:var(--bone,#eee)}
+.rp-box h2{margin:0 0 10px;font:400 22px/1.2 var(--f-display,serif)}
+.rp-box textarea{box-sizing:border-box;width:100%;padding:10px;border:1px solid var(--line-2,#555);border-radius:8px;background:var(--bg-2,#222);color:inherit;font:16px/1.4 var(--f-body,serif);resize:vertical}
+.rp-row{display:flex;gap:8px;margin-top:10px}
+.rp-row button{min-height:44px;padding:0 16px;border:1px solid var(--line-2,#555);border-radius:8px;background:var(--bg-2,#222);color:inherit;font:13px/1 var(--f-mono,monospace);cursor:pointer}
+.rp-row .rp-send{border-color:var(--bronze,#c9974f);color:var(--bronze,#c9974f)}
+.rp-row button:disabled{opacity:.5;cursor:default}
+.rp-note{min-height:1.4em;margin:10px 0 0;font:13px/1.4 var(--f-mono,monospace)}
+.rp-bad{color:var(--red,#e0685a)}
+.rp-box[hidden],.rp-scrim[hidden]{display:none}
+@media (max-width:767px){.rp-label{display:none}}

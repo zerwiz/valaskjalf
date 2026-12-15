@@ -17,6 +17,7 @@ four JSON doors. It trusts the identity the gate has already established, passed
     GET  /api/merge-identity   whose hand a merge would be, shown on the button before he clicks
     POST /api/room/say         his line: to VALASKJALF_ROOM_DOOR, else written to his own room file
                                (VALASKJALF_ROOM_SPEAKER), each @mention handed to that seat's arm holder
+    POST /api/report           {page, text}: a problem filed in the register, and the arm holder woken
     POST /api/act              one click: {kind, …} through an existing door, one Rune each (acts.py)
 
 REAL TIME. The page holds one EventSource. While a page is open, a watcher looks at the home's records every 2 s
@@ -676,7 +677,7 @@ class Handler(BaseHTTPRequestHandler):
         person = self._person()
         if person is None:
             return
-        if self.path not in ("/api/room/say", "/api/act"):
+        if self.path not in ("/api/room/say", "/api/act", "/api/report"):
             return self._send(404, "text/plain", b"not found")
         # A cross-site form cannot set this header; the page always does.
         if self.headers.get("X-Valaskjalf") != "1":
@@ -690,6 +691,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"reason": "not JSON"})
         if not isinstance(doc, dict):
             return self._json(400, {"reason": "not a JSON object"})
+        if self.path == "/api/report":          # the same contract in every app that carries report-problem.js
+            doc = {"page": doc.get("page"), "text": doc.get("text")}
+            code, body = answer_in_time(lambda: acts.act("problem.report", doc, HALL.kick))
+            return self._json(code, body)
         if self.path == "/api/act":
             code, body = answer_in_time(lambda: acts.act(str(doc.get("kind", "")), doc, HALL.kick))
             return self._json(code, body)

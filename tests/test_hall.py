@@ -559,12 +559,13 @@ class Live(Clean):
                 return json.dumps({"result": {"text": "a pane line"}})
             return ""
         carved = []
-        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "machines", "_pr_now")}
+        saved = {k: getattr(acts, k) for k in ("rune", "run", "door", "machines", "_pr_now", "_report")}
         saved_col = doors.COLLECTOR.result if hasattr(doors.COLLECTOR, "result") else None
         self.addCleanup(lambda: ([setattr(acts, k, v) for k, v in saved.items()],
                                  setattr(doors.COLLECTOR, "result", saved_col)))
         acts.rune = lambda kind, msg: carved.append((kind, msg)) or True
         acts.run = run
+        acts._report = lambda *a: "filed P-0001 — the arm holder is woken"
         acts.door = lambda *parts: "bin/" + "/".join(parts)
         acts.machines = lambda: {here}
         acts._pr_now = lambda repo, n: {"state": "OPEN", "headRefOid": "a" * 40, "title": "t", "isDraft": False,
@@ -576,6 +577,8 @@ class Live(Clean):
             "alarm.ack": {"key": "abcdefabcdef", "text": "x"},
             "alarm.silence": {"key": "abcdefabcdef", "hours": "24"},
             "alarm.unack": {"key": "abcdefabcdef"},
+            "alarm.mend": {"subject": "a row"},
+            "problem.report": {"page": "Valaskjálf", "text": "it does nothing"},
             "seat.road": {"machine": here},
             "seat.read": {"machine": here, "pane": "w1:p1"},
             "seat.tell": {"machine": here, "text": "a line"},
