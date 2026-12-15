@@ -4,8 +4,9 @@
 # here judges exactly as it judges there. Never edit a copy: change it in Ymir, then run
 #   bin/gates/vendor-sync.sh --update <ymir-commit>
 # `bin/gates/vendor-sync.sh --check` (run by CI) fails when a copy differs from Ymir at the commit below.
-ymir_ref: e4a30575c7f45bddfe78c2e430aacb268b65efd9
+ymir_ref: e00cf664716148cc8a8aa656175183854c5b1837
 files:
+  bin/gates/guards/target.py
   bin/gates/guards/secret-guard.sh
   bin/gates/guards/secrets-plaintext-guard.sh
   bin/gates/guards/public-guard.sh

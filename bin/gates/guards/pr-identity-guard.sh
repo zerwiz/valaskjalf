@@ -27,7 +27,9 @@
 set -uo pipefail
 source "$(dirname "$0")/../../forge/pr-patterns.sh"
 _root() { local d; d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; while [ "$d" != "/" ]; do [ -d "$d/.pi" ] && [ -d "$d/RULES" ] && { printf '%s' "$d"; return 0; }; d="$(dirname "$d")"; done; printf '%s' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"; }
-ROOT="${YMIR_GUARD_ROOT:-$(_root)}"
+CODE="$(_root)"   # the ward's own tree FIRST: its libraries never come from the repository judged
+ROOT="${YMIR_GUARD_ROOT:-$CODE}"
+_t="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/target.py" "$ROOT" "$@")" || exit 2; eval "$_t"
 cd "$ROOT" 2>/dev/null || true
 
 mode="local"; pr=""
